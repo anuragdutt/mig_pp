@@ -71,7 +71,7 @@ def main():
 
     CONFIG = dict(
         mc.PRIMITIVE_CONFIG,  # the sweeps; override any key here
-        gpu=0,  # the GPU whose slices to measure (nvidia-smi index)
+        gpu=int(os.environ.get("MEASURE_MIG_GPU", "0")),  # the GPU whose slices to measure (nvidia-smi index; s_study.sh probes sets it)
         json="constants_mig.json",
         concurrency=False,  # time a slice's work with the card's other slices busy (probe v6: x1.00-1.03; off since v7)
         boundary_gap=True,  # the GPU's idle gap between kernels, span vs summed kernel time (probe v7)

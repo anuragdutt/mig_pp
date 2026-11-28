@@ -14,13 +14,15 @@ Analysis scripts (Mac, not in the repo) live in the scratchpad:
 
 ## NOW (2026-11-28, read this first in a new chat)
 
-**S runs revised 2026-11-28 (user):** S1 Sun 11/29 2:45 am - Mon 11/30 2:30 pm EST (35 h 45 min), S2
-Mon 12/14 2:55 pm - Tue 12/15 2:30 pm EST (23 h 35 min), exact. All 4 big models in parallel, one
-per GPU, main condition only, probes on the S machine first. Search seeded from oracle_v2 SXM4 +
-the P-run pattern + frozen ILP picks + baselines (no grid, no day-1 thread block, no `schedutil`).
-Plan and budget: `new-plan.md`, "S runs". To build before S1: 4-GPU runner, stage-A list builder,
-probe config for the big models, S1 runbook. KV-head error in `layer_ops.py`: fixed 2026-11-28.
-Open: Mistral-7B data for the pattern yes/no; stage-A size per lane (by time, <= ~20 h; `new-plan.md`).
+**S1 (final, user 2026-11-28):** S1 Sun 11/29 2:45 am - Mon 11/30 2:30 pm EST, S2 Mon 12/14 2:55 pm -
+Tue 12/15 2:30 pm EST, exact. 4 big models in parallel, one per GPU, main condition only. Stages A
+(pattern-placed: Mistral-7B's 40GB main-condition bests scaled, ridge step 2 at 2 microbatches, 1-layer
+steps at 4+; the same lists for every model, lanes balanced by moving whole pairs, ~14 h), B (refinement + picks + baselines), C/D in S2 (repeats). Probes and the
+freeze move to one Sunday ~6 pm handoff. oracle_v2 = indicator only; Qwen same rule (head-only
+allowed); Vicuna and Llama same lists. Plan: `new-plan.md`, "S runs"; runbook: `TO-DO.md`, "S1
+runbook". Code: `s1_lists.py`, `s1_stageA_split_order.py`, `s1_config.py`, `s_study.sh`,
+`tests/test_s1.py` (15 pass). Built and tested (27 pass): `s_study.sh probes`, `s1_finish_check.py`, stage B in `s1_lists.py`
+(cap from the time left). To build before Sunday ~6 pm: the S1 freeze script (`s1_picks.py`).
 
 **Next on mig5:** P3 Run B step 3 (confirmation, preset `runB_step3`, 116 splits, ~3.7 h): a 2nd run
 of each pair's 3% group + graph / GPipe picks + baselines. Steps 1 and 2 exported
@@ -62,7 +64,8 @@ one retry).
   skipped; all 14 pairs. Search and leases superseded 2026-11-28 (see the top of NOW).
 
 **Open decisions (next chat):**
-1. S: Mistral-7B data for the pattern yes/no; stage-A size per lane, by time <= ~20 h (`new-plan.md`, "S runs").
+1. S: none open for stage A (decided 2026-11-28: Mistral-7B Run B data for search placement only;
+   stage A ~14 h per lane, equal lists). Stage-B rules (cap per pair) to settle before the Sunday handoff.
 2. P3 after Run B: Qwen2.5-7B (decided), 10/10/10/5 support; Llama-2 deprioritised.
 
 **Work not in the repo's code yet (in `wip/`, see `wip/README.md`):** ILP kernel-boundary gap

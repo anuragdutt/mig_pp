@@ -1,0 +1,516 @@
+"""S1 tooling: the stage-A rule (s1_lists.py), the run_parallel.sh config (s1_config.py) through the
+real planner, and s_study.sh end to end on a fake 4-GPU box (fake nvidia-smi / sudo / /sys, the stub
+benchmark from tests/fixtures, the real run_parallel.sh + parallel_plan.py). No GPU, no torch needed
+except s_study.sh's thread check, which runs the venv's CPU torch.
+
+    .venv/bin/python -m unittest tests/test_s1.py -v
+"""
+import json
+import os
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import memory_limits as ml  # noqa: E402
+import s1_lists  # noqa: E402
+
+STUB = ROOT / "tests" / "fixtures" / "stub_benchmark.py"
+DIRS = {"vicuna_13b": ("vicuna-13b-v1.5", "llama"), "llama_13b": ("llama-2-13b-hf", "llama"),
+        "qwen_14b": ("Qwen2.5-14B", "qwen2"), "mistral_24b": ("Mistral-Small-24B-Base-2501", "mistral")}
+ALL_PAIRS = [p for pairs in s1_lists.GROUPS.values() for p in pairs]
+
+
+class Rule(unittest.TestCase):
+    def test_centres(self):
+        self.assertEqual([s1_lists.centre(n, 40) for n in (2, 4, 8, 16, 32)],
+                         [[29, 8, 2, 1], [25, 11, 3, 1], [21, 11, 5, 3], [20, 11, 5, 4], [20, 11, 5, 4]])
+        self.assertEqual([s1_lists.centre(n, 48) for n in (2, 4, 8, 16, 32)],
+                         [[35, 9, 3, 1], [30, 14, 3, 1], [26, 13, 6, 3], [24, 14, 6, 4], [24, 14, 6, 4]])
+
+    def test_shapes(self):
+        c = s1_lists.centre(2, 40)
+        ridge = s1_lists.candidates(2, 40, 4)
+        self.assertEqual(sorted({s[0] for s in ridge}), [25, 27, 29, 31, 33])  # step 2
+        self.assertEqual({s[3] for s in ridge}, {c[3]})
+        self.assertEqual({s[2] for s in ridge}, {c[2] - 1, c[2], c[2] + 1})
+        c = s1_lists.centre(8, 40)
+        box = s1_lists.candidates(8, 40, 2)
+        self.assertEqual(sorted({s[0] for s in box}), list(range(c[0] - 2, c[0] + 3)))  # step 1
+        self.assertEqual(sorted({s[1] for s in box}), [c[1] - 1, c[1], c[1] + 1])
+        self.assertEqual({s[3] for s in box}, {c[3]})
+        self.assertEqual(len(box), 15)
+
+    def test_lists(self):
+        counts = {}
+        for model in s1_lists.LANES:
+            lists = s1_lists.stage_a(model)
+            L = ml.REFERENCE_SHAPES[model]["L"]
+            mm = ml.MemoryModel(ml.REFERENCE_SHAPES[model])
+            self.assertEqual(list(lists), ALL_PAIRS)  # every pair, 2-4 microbatches first
+            for pair, splits in lists.items():
+                self.assertTrue(splits, (model, pair))
+                self.assertEqual(len({tuple(s) for s in splits}), len(splits))
+                for s in splits:
+                    self.assertEqual(sum(s), L)
+                    self.assertTrue(min(s) >= 1, s)
+                    self.assertEqual(mm.oom_ranks(s, *pair, s1_lists.SLICE_GB), [], (model, pair, s))
+            counts[model] = sum(len(v) for v in lists.values())
+        # The same rule and width for every model; counts differ only by memory and Qwen's 48 layers.
+        self.assertEqual(counts, {"vicuna_13b": 188, "llama_13b": 188, "qwen_14b": 206, "mistral_24b": 200})
+        self.assertEqual(s1_lists.stage_a("vicuna_13b"), s1_lists.stage_a("llama_13b"))
+        cands = {tuple(s) for s in s1_lists.candidates(4, 40, s1_lists.WIDTH[4])}
+        for model in ("vicuna_13b", "mistral_24b"):
+            self.assertLessEqual({tuple(s) for s in s1_lists.stage_a(model)[(8, 2)]}, cands)
+
+    def test_balance(self):
+        lists = {m: {p: [[1, 1, 1, 1]] for p in ALL_PAIRS} for m in s1_lists.LANES}
+        hours = {(m, p): {"vicuna_13b": 1, "llama_13b": 1, "qwen_14b": 1.5, "mistral_24b": 2}[m]
+                 for m in s1_lists.LANES for p in ALL_PAIRS}
+        lanes = s1_lists.balance(lists, hours)
+        self.assertEqual(sorted(j for lane in lanes for j in lane), sorted(hours))  # each job once
+        for gpu, lane in enumerate(lanes):
+            home = [j for j in lane if j[0] == s1_lists.LANES[gpu]]
+            self.assertEqual(lane[:len(home)], home)  # home pairs first, in run order
+            self.assertTrue(all(m in ("qwen_14b", "mistral_24b") for m, _ in lane[len(home):]), lane)
+        loads = [sum(hours[j] for j in lane) for lane in lanes]
+        self.assertLess(max(loads), 14 * 2)
+        self.assertLessEqual(max(loads) - min(loads), 2)
+
+    def test_committed_module_is_current(self):
+        import s1_stageA_split_order as mod
+        self.assertEqual(mod.LANES, s1_lists.LANES)
+        self.assertEqual(mod.ALL, {m: s1_lists.stage_a(m) for m in s1_lists.LANES})
+        jobs = [j for lane in mod.LANE_JOBS for j in lane]
+        self.assertEqual(sorted(jobs), sorted((m, p) for m in mod.LANES for p in mod.ALL[m]))
+        for gpu, lane in enumerate(mod.LANE_JOBS):
+            self.assertEqual(lane[0][0], mod.LANES[gpu])
+
+
+def fake_box(root: Path, profiles=("3g.40gb", "2g.20gb", "1g.10gb", "1g.10gb"), card="A100-SXM4-80GB"):
+    """Model dirs for the 4 S models + an nvidia-smi -L fixture with 4 GPUs."""
+    for key, (name, mt) in DIRS.items():
+        a = ml.REFERENCE_SHAPES[key]
+        d = root / "models" / name
+        d.mkdir(parents=True)
+        (d / "config.json").write_text(json.dumps({
+            "model_type": mt, "num_hidden_layers": a["L"], "hidden_size": a["H"], "intermediate_size": a["I"],
+            "num_attention_heads": a["heads"], "num_key_value_heads": a["kv"], "vocab_size": a["V"]}))
+        names = ["model.embed_tokens.weight", "model.norm.weight", "lm_head.weight"]
+        names += [f"model.layers.{i}.mlp.up_proj.weight" for i in range(a["L"])]
+        hdr = json.dumps({n: {"dtype": "F16", "shape": [1], "data_offsets": [0, 2]} for n in names}).encode()
+        (d / "model.safetensors").write_bytes(struct.pack("<Q", len(hdr)) + hdr + b"\0\0")
+    lines = []
+    for g in range(4):
+        lines.append(f"GPU {g}: NVIDIA {card} (UUID: GPU-{uuid.UUID(int=g)})")
+        for dev, prof in enumerate(profiles):
+            lines.append(f"  MIG {prof:<11s} Device  {dev}: (UUID: MIG-{uuid.UUID(int=1000 + g * 10 + dev)})")
+    (root / "smi_l.txt").write_text("\n".join(lines) + "\n")
+    (root / "smi_query.txt").write_text("\n".join(f"{g}, 00000000:{0x10 + g:02X}:00.0" for g in range(4)) + "\n")
+
+
+def plan_env(root: Path, **extra):
+    e = dict(os.environ, MIG_PARALLEL_SMI_L=str(root / "smi_l.txt"), MIG_PARALLEL_SMI_QUERY=str(root / "smi_query.txt"),
+             S1_MODEL_ROOT=str(root / "models"), MIG_PARALLEL_RUNS_DIR=str(root / "runs"), PYTHONPATH=str(ROOT))
+    e.update(extra)
+    return e
+
+
+class Config(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        fake_box(self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def planner(self, *args, **env):
+        return subprocess.run([sys.executable, str(ROOT / "parallel_plan.py"), *args, "-c", str(ROOT / "s1_config.py")],
+                              env=plan_env(self.tmp, **env), capture_output=True, text=True, timeout=120)
+
+    def jobs(self, run_dir):
+        return [json.loads(p.read_text()) for p in sorted(Path(run_dir).glob("gpu*/*/job.json"))]
+
+    def test_stage_a_plan(self):
+        p = self.planner("plan")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        jobs = self.jobs(p.stdout.strip().splitlines()[-1])
+        self.assertEqual(len(jobs), 56)
+        self.assertEqual(sum(len(j["splits"]) for j in jobs), 782)
+        import s1_stageA_split_order as mod
+        lane_of = {(m, tuple(p)): g for g, lane in enumerate(mod.LANE_JOBS) for m, p in lane}
+        for j in jobs:
+            gpu = j["gpu_index"]
+            self.assertEqual(lane_of[(j["model_key"], tuple(j["batch_mb_pairs"][0]))], gpu)
+            self.assertEqual(len(j["batch_mb_pairs"]), 1)
+            self.assertEqual(j["splits"], mod.ALL[j["model_key"]][tuple(j["batch_mb_pairs"][0])])
+            self.assertEqual(j["min_last_rank_layers"], 0 if j["model_key"] == "qwen_14b" else 1)
+            self.assertEqual(j["slice_gb"], [40, 20, 10, 10])
+        env = (Path(p.stdout.strip().splitlines()[-1]) / "gpu0" / "01_vicuna_13b" / "job.env").read_text()
+        self.assertIn("OMP_NUM_THREADS=1", env)
+
+    def test_smoke_plan(self):
+        p = self.planner("plan", "--smoke", S_SMOKE="1")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        jobs = {j["model_key"]: j for j in self.jobs(p.stdout.strip().splitlines()[-1])}
+        self.assertEqual(set(jobs), set(DIRS))
+        self.assertEqual(jobs["qwen_14b"]["splits"], [[30, 10, 8, 0]])  # head-only last rank
+        mm = ml.MemoryModel(ml.REFERENCE_SHAPES["qwen_14b"])
+        self.assertEqual(mm.oom_ranks([30, 10, 8, 0], 8, 4, [40, 20, 10, 10]), [])
+        for j in jobs.values():
+            self.assertEqual((j["batch_mb_pairs"], j["max_new_tokens"], len(j["splits"])), ([[8, 4]], 8, 1))
+
+    def test_wrong_mig_layout_fails(self):
+        shutil.rmtree(self.tmp)
+        self.tmp.mkdir()
+        fake_box(self.tmp, profiles=("3g.20gb", "2g.10gb", "1g.5gb", "1g.5gb"))
+        p = self.planner("check")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("GPU 0: MIG slices", p.stdout + p.stderr)
+
+    def test_wrong_card_fails(self):  # same slice sizes, not the paper's card
+        shutil.rmtree(self.tmp)
+        self.tmp.mkdir()
+        fake_box(self.tmp, card="A100 80GB PCIe")
+        p = self.planner("check")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("want an A100-SXM4-80GB", p.stdout + p.stderr)
+
+
+def fake_stage_a_run(run_dir: Path, sec=120, drop=None, status=None):
+    """A stage-A run directory as run_parallel.sh leaves it, from the committed module: one job dir per
+    LANE_JOBS entry, every split ok, latency = a made-up bowl around the centre (not real data)."""
+    import s1_stageA_split_order as mod
+    for gpu, lane in enumerate(mod.LANE_JOBS):
+        for n, (model, pair) in enumerate(lane, 1):
+            d = run_dir / f"gpu{gpu}" / f"{n:02d}_{model}"
+            d.mkdir(parents=True)
+            splits = mod.ALL[model][pair]
+            (d / "job.json").write_text(json.dumps({"model_key": model, "batch_mb_pairs": [list(pair)], "splits": splits}))
+            (d / "state").write_text("ok\n")
+            (d / "started_at").write_text("1000\n")
+            (d / "finished_at").write_text(f"{1000 + sec * len(splits)}\n")
+            c = s1_lists.centre(pair[0] // pair[1], ml.REFERENCE_SHAPES[model]["L"])
+            with open(d / "mig_benchmark_results.csv", "w") as f:
+                f.write("split,batch_size,microbatch_size,total_latency_ms,status\n")
+                for sp in splits:
+                    if drop == (model, pair, tuple(sp)):
+                        continue
+                    lat = 1000 + 10 * sum(abs(a - b) for a, b in zip(sp, c))
+                    st = status if status and status[:3] == (model, pair, tuple(sp)) else None
+                    f.write(f'"{sp}",{pair[0]},{pair[1]},{lat},{st[3] if st else "ok"}\n')
+
+
+class FinishCheck(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def check(self, **kw):
+        import io, contextlib, s1_finish_check
+        fake_stage_a_run(self.tmp / "run", **kw)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            n = s1_finish_check.check(str(self.tmp / "run"), "s1_stageA_split_order")
+        return n, out.getvalue()
+
+    def test_all_ok(self):
+        n, out = self.check()
+        self.assertEqual(n, 0, out)
+        self.assertIn("ALL OK", out)
+        self.assertNotIn("1000", out.replace("1000\n", ""))  # no latency printed
+
+    def test_missing_and_not_ok(self):
+        n, out = self.check(drop=("qwen_14b", (8, 4), (31, 13, 3, 1)))
+        self.assertEqual(n, 1, out)
+        self.assertIn("missing 1", out)
+        shutil.rmtree(self.tmp / "run")
+        n, out = self.check(status=("vicuna_13b", (8, 4), (25, 12, 2, 1), "oom"))
+        self.assertEqual(n, 1, out)
+        self.assertIn("not ok {'oom': 1}", out)
+
+
+class StageB(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        fake_stage_a_run(self.tmp / "run")
+        import s1_stageA_split_order as mod
+        graph = {m: {p: mod.ALL[m][p][0] for p in mod.ALL[m]} for m in mod.LANES}
+        gpipe = {m: {p: s1_lists.baselines(ml.REFERENCE_SHAPES[m]["L"])[2] for p in mod.ALL[m]} for m in mod.LANES}
+        (self.tmp / "picks_t.py").write_text(f"GRAPH = {graph!r}\nGPIPE = {gpipe!r}\n")
+        sys.path.insert(0, str(self.tmp))
+
+    def tearDown(self):
+        sys.path.remove(str(self.tmp))
+        sys.modules.pop("picks_t", None)
+        sys.modules.pop("s1_stageB_split_order", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def build(self, hours, picks="picks_t"):
+        import io, contextlib
+        cfg = dict(stage="B", out_dir=str(self.tmp), stage_a_run=str(self.tmp / "run"), stage_a_module="s1_stageA_split_order",
+                   picks_module=picks, deadline="2099-01-02 00:00", b_start=f"2099-01-01 {24 - hours:02d}:00",
+                   start_in_min=0, margin_b=1.0, group_pct=3.0, oracle_v2_logs="", margin=1.1)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            s1_lists.main(cfg)
+        sys.modules.pop("s1_stageB_split_order", None)
+        import s1_stageB_split_order as b
+        return b, out.getvalue()
+
+    def test_cap_fills_the_time_and_no_more(self):
+        import s1_stageA_split_order as a
+        b, out = self.build(18)
+        b2, _ = self.build(6)
+        self.assertGreater(b.CAP, b2.CAP)
+        for mod_, hours in ((b, 18), (b2, 6)):
+            lane_h = []
+            for lane in mod_.LANE_JOBS:
+                lane_h.append(sum(len(mod_.PARTS[part][m][p]) for m, p, part in lane) * 120 / 3600)
+            self.assertLessEqual(max(lane_h), hours, out)
+            for m in mod_.LANES:  # the same cap for every pair (fewer only where a pair has fewer candidates)
+                for p, v in mod_.PARTS["refine"][m].items():
+                    self.assertLessEqual(len(v), mod_.CAP)
+        # pairs stay on their stage-A card; picks / baselines first in every lane
+        lane_a = {(m, p): g for g, lane in enumerate(a.LANE_JOBS) for m, p in lane}
+        for g, lane in enumerate(b.LANE_JOBS):
+            self.assertTrue(all(lane_a[(m, p)] == g for m, p, _ in lane))
+            parts = [part for _, _, part in lane]
+            self.assertEqual(parts, sorted(parts))  # "fixed" < "refine"
+
+    def test_lists_are_new_and_fit(self):
+        import s1_stageA_split_order as a
+        b, _ = self.build(18)
+        for m in b.LANES:
+            mm = ml.MemoryModel(ml.REFERENCE_SHAPES[m])
+            for p in b.ALL[m]:
+                measured = {tuple(s) for s in a.ALL[m][p]}
+                for s in b.ALL[m][p]:
+                    self.assertNotIn(tuple(s), measured)
+                    self.assertEqual(mm.oom_ranks(s, *p, s1_lists.SLICE_GB), [])
+                    self.assertGreaterEqual(min(s[:3]), 1)
+                    self.assertGreaterEqual(s[3], 0 if m == "qwen_14b" else 1)
+                for base in s1_lists.baselines(ml.REFERENCE_SHAPES[m]["L"]):  # every baseline that fits is measured
+                    if not mm.oom_ranks(base, *p, s1_lists.SLICE_GB):
+                        self.assertIn(base, b.PARTS["fixed"][m][p] + a.ALL[m][p], (m, p))
+
+    def test_no_picks_no_list(self):
+        with self.assertRaises(SystemExit) as e:
+            self.build(18, picks="no_such_picks")
+        self.assertIn("NO LIST WRITTEN", str(e.exception))
+        self.assertFalse((self.tmp / "s1_stageB_split_order.py").exists())
+
+    def test_planner_loads_stage_b(self):
+        self.build(18)
+        root = self.tmp / "box"
+        root.mkdir()
+        fake_box(root)
+        p = subprocess.run([sys.executable, str(ROOT / "parallel_plan.py"), "check", "-c", str(ROOT / "s1_config.py")],
+                           env=plan_env(root, S_SPLIT_MODULE="s1_stageB_split_order", PYTHONPATH=f"{self.tmp}:{ROOT}"),
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("check: OK", p.stdout)
+
+
+FAKE_SMI = r"""#!/bin/bash
+# Fake 4 x A100-SXM4-80GB. State per GPU in $FAKE_DIR/gpu<i>: pm=, locked=. FAKE_LOCK=refuse.
+D="$FAKE_DIR"; echo "$*" >> "$D/smi_calls.txt"
+g=""; args=("$@"); for ((k=0; k<${#args[@]}; k++)); do [ "${args[$k]}" = -i ] && g="${args[$((k+1))]}"; done
+st="$D/gpu${g:-0}"; [ -f "$st" ] || printf 'pm=Disabled\nlocked=0\n' > "$st"; . "$st"
+save() { printf 'pm=%s\nlocked=%s\n' "$pm" "$locked" > "$st"; }
+case "$*" in
+  "-L") cat "$D/smi_l.txt" ;;
+  *"-pm 1"*) pm=Enabled; save ;;
+  *"-pm 0"*) pm=Disabled; save ;;
+  *"-lgc "*) [ "${FAKE_LOCK:-}" = refuse ] && { echo "Setting locked GPU clocks is not supported"; exit 3; }; locked=1; save ;;
+  *"-rgc"*) locked=0; save ;;
+  *query-compute-apps*) ;;
+  *name,driver_version*) echo "NVIDIA A100-SXM4-80GB, 560.35.05, Enabled, 1410, 400.00 W, $pm" ;;
+  *"query-gpu=persistence_mode"*) echo "$pm" ;;
+  *"query-gpu=clocks.max.sm "*|*"query-gpu=clocks.max.sm --"*) echo 1410 ;;
+  *"query-gpu=clocks.sm --"*) [ "$locked" = 1 ] && echo 1410 || echo 210 ;;
+  *"-l 1"*) echo "index, timestamp, clocks.sm"; while :; do for i in 0 1 2 3; do echo "$i, $(date '+%Y/%m/%d %H:%M:%S').000, 1410, 1593, 60.0, 35, 0x0"; done; sleep 1; done ;;
+  *"query-gpu=index,timestamp"*) echo "0, $(date '+%Y/%m/%d %H:%M:%S').000, 1410, 1593, 60.0, 35, 0x0" ;;
+  *clocks.sm,clocks.max.sm*) echo "1410 MHz, 1410 MHz, 35, 60.00 W" ;;
+esac
+exit 0
+"""
+
+
+class Study(unittest.TestCase):
+    """s_study.sh in a copy of the repo's scripts, on the fake box."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        fake_box(self.tmp)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        for f in ("s_study.sh", "run_parallel.sh", "parallel_plan.py", "s1_config.py", "s1_stageA_split_order.py"):
+            shutil.copy(ROOT / f, self.repo)
+        bin_ = self.tmp / "bin"
+        bin_.mkdir()
+        for name, text in (("nvidia-smi", FAKE_SMI), ("sudo", '#!/bin/bash\n[ "$1" = -n ] && shift\nexec "$@"\n')):
+            (bin_ / name).write_text(text)
+            (bin_ / name).chmod(0o755)
+        for c in (0, 1):
+            d = self.tmp / "sys" / "devices" / "system" / "cpu" / f"cpu{c}" / "cpufreq"
+            d.mkdir(parents=True)
+            (d / "scaling_governor").write_text("schedutil\n")
+            (d / "scaling_cur_freq").write_text("2450000\n")
+            (d / "scaling_driver").write_text("acpi-cpufreq\n")
+
+    def tearDown(self):
+        subprocess.run(["pkill", "-f", str(self.tmp)], capture_output=True)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_study(self, *args, timeout=240, **env):
+        e = plan_env(self.tmp, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", FAKE_DIR=str(self.tmp),
+                     S_SYS=str(self.tmp / "sys"), S_NOTIFY_TOPIC="", PYTHON=sys.executable,
+                     MIG_PARALLEL_BENCH=str(STUB), MIG_SHM_DIR=str(self.tmp), MIG_PARALLEL_POLL="1",
+                     MIG_PARALLEL_LOCK=str(self.tmp / "lock"), S_STUDY_LOCK=str(self.tmp / "s_lock"), MIG_PARALLEL_STOP_GRACE="3", TMPDIR=str(self.tmp), **env)
+        p = subprocess.run(["bash", str(self.repo / "s_study.sh"), *args], env=e, capture_output=True, text=True,
+                           timeout=timeout)
+        return p.returncode, p.stdout + p.stderr
+
+    def governors(self):
+        return {(self.tmp / "sys/devices/system/cpu" / f"cpu{c}/cpufreq/scaling_governor").read_text().strip() for c in (0, 1)}
+
+    def gpu_state(self):
+        return {g: (self.tmp / f"gpu{g}").read_text().split() for g in range(4) if (self.tmp / f"gpu{g}").exists()}
+
+    def test_arguments(self):
+        self.assertEqual(self.run_study()[0], 2)
+        self.assertEqual(self.run_study("stageC")[0], 2)
+        self.assertEqual(self.run_study("stageA", "smoke")[0], 2)
+
+    def test_dry_run_touches_nothing(self):
+        code, out = self.run_study("stageA", "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertIn("4 lanes, 782 splits", out)
+        self.assertIn("check: OK", out)
+        self.assertEqual(self.governors(), {"schedutil"})
+        self.assertFalse((self.tmp / "smi_calls.txt").exists() and "-lgc" in (self.tmp / "smi_calls.txt").read_text())
+        self.assertFalse((self.repo / "investigation_runs.txt").exists())
+
+    def test_stage_b_without_its_module_stops(self):
+        code, out = self.run_study("stageB", "--dry-run")
+        self.assertEqual(code, 1, out)
+        self.assertIn("s1_stageB_split_order does not load", out)
+
+    def test_stop_at_in_the_past_stops_first(self):
+        code, out = self.run_study("stageA", "--stop-at", "2020-01-01 00:00")
+        self.assertEqual(code, 1, out)
+        self.assertIn("in the past", out)
+        self.assertEqual(self.governors(), {"schedutil"})
+
+    def test_stage_a_end_to_end(self):
+        code, out = self.run_study("stageA")
+        self.assertEqual(code, 0, out)
+        self.assertIn("condition: governors 2 performance", out)
+        for g in range(4):
+            self.assertIn(f"condition: GPU {g} locked", out)
+        self.assertEqual(self.governors(), {"schedutil"})  # restored
+        self.assertEqual(self.gpu_state(), {g: ["pm=Disabled", "locked=0"] for g in range(4)})
+        manifest = (self.repo / "investigation_runs.txt").read_text().splitlines()
+        self.assertTrue(manifest[0].startswith("# run ") and "s_study.sh stageA" in manifest[0], manifest)
+        step, run_dir = manifest[1].split()
+        self.assertEqual(step, "s1_stageA")
+        states = [p.read_text().strip() for p in (self.repo / run_dir).glob("gpu*/*/state")]
+        self.assertEqual((len(states), set(states)), (56, {"ok"}))
+        self.assertIn("1410", (self.repo / "s_gpu.csv").read_text())
+        self.assertIn("2450000", (self.repo / "s_cpu.txt").read_text())
+
+    def test_smoke(self):
+        code, out = self.run_study("smoke")
+        self.assertEqual(code, 0, out)
+        self.assertIn("smoke: one tiny config per lane", out)
+        self.assertIn("s1_smoke", (self.repo / "investigation_runs.txt").read_text())
+
+    def test_second_wrapper_stops_before_touching(self):
+        (self.tmp / "s_lock").mkdir()
+        sleeper = subprocess.Popen(["sleep", "60"])
+        try:
+            (self.tmp / "s_lock" / "pid").write_text(str(sleeper.pid))
+            code, out = self.run_study("stageA")
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+        self.assertEqual(code, 1, out)
+        self.assertIn("another s_study.sh is running", out)
+        self.assertEqual(self.governors(), {"schedutil"})
+        self.assertFalse((self.tmp / "smi_calls.txt").exists() and "-lgc" in (self.tmp / "smi_calls.txt").read_text())
+        self.assertTrue((self.tmp / "s_lock").exists())  # the other run's lock is left alone
+
+    def test_lock_without_pid_is_occupied(self):
+        (self.tmp / "s_lock").mkdir()  # another wrapper between its mkdir and its pid write
+        code, out = self.run_study("stageA")
+        self.assertEqual(code, 1, out)
+        self.assertIn("another s_study.sh is starting", out)
+        self.assertTrue((self.tmp / "s_lock").exists())
+        self.assertEqual(self.governors(), {"schedutil"})
+
+    def test_refused_launch_records_nothing(self):
+        code, out = self.run_study("smoke")
+        self.assertEqual(code, 0, out)
+        (self.tmp / "lock").mkdir()  # run_parallel.sh's own lock, held by a live process
+        sleeper = subprocess.Popen(["sleep", "60"])
+        try:
+            (self.tmp / "lock" / "pid").write_text(str(sleeper.pid))
+            code, out = self.run_study("stageA")
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+        self.assertEqual(code, 1, out)
+        self.assertIn("nothing recorded in the manifest", out)
+        manifest = (self.repo / "investigation_runs.txt").read_text()
+        self.assertNotIn("s1_stageA ", manifest)
+        self.assertEqual(self.governors(), {"schedutil"})
+
+    def test_lock_released_after_a_run(self):
+        code, out = self.run_study("smoke")
+        self.assertEqual(code, 0, out)
+        self.assertFalse((self.tmp / "s_lock").exists())
+
+    def probe_stubs(self):
+        d = self.repo / "mig_pp" / "milp"
+        d.mkdir(parents=True)
+        for name in ("measure_constants_cpu.py", "measure_constants_mig.py"):
+            (d / name).write_text("import json, os\nprint(json.dumps({k: os.environ.get(k) for k in "
+                                  "('CUDA_VISIBLE_DEVICES', 'MEASURE_MIG_GPU', 'OMP_NUM_THREADS')}))\nprint('wrote stub')\n")
+
+    def test_probes_one_gpu_after_the_other(self):
+        self.probe_stubs()
+        code, out = self.run_study("probes")
+        self.assertEqual(code, 0, out)
+        for g in range(4):
+            cpu = json.loads((self.repo / f"probes_s1_gpu{g}" / "constants_cpu_v71.log").read_text().splitlines()[0])
+            mig = json.loads((self.repo / f"probes_s1_gpu{g}" / "constants_mig_v71.log").read_text().splitlines()[0])
+            self.assertEqual(cpu["CUDA_VISIBLE_DEVICES"], f"MIG-{uuid.UUID(int=1000 + g * 10)}")  # that GPU's 3g slice
+            self.assertEqual((mig["MEASURE_MIG_GPU"], cpu["OMP_NUM_THREADS"]), (str(g), "1"))
+        self.assertEqual(self.governors(), {"schedutil"})
+        self.assertIn("probes done on 4 GPUs", out)
+        code, out = self.run_study("probes")  # never over earlier probe data
+        self.assertEqual(code, 1, out)
+        self.assertIn("probes_s1_gpu0 exists", out)
+
+    def test_lock_refused_stops_and_restores(self):
+        code, out = self.run_study("stageA", FAKE_LOCK="refuse")
+        self.assertEqual(code, 1, out)
+        self.assertIn("GPU 0: clock lock refused", out)
+        self.assertEqual(self.governors(), {"schedutil"})
+        self.assertEqual(self.gpu_state()[0], ["pm=Disabled", "locked=0"])
+        self.assertFalse((self.repo / "investigation_runs.txt").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

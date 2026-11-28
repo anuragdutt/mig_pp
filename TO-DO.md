@@ -76,14 +76,45 @@ count splits, so run the finish check to ALL OK first.
 
 - Rank 0 = 25 (12 splits per pair) and ranks 2 / 3 swapped (78 per pair): ~25 h.
 
-## Before S1 (Sun 11/29 2:45 am EST)
+## S1 runbook (S box, from Sun 11/29 2:45 am EST; plan: `new-plan.md`, "S runs")
 
-- **Done 2026-11-28: `layer_ops.py` KV-append fallback** (review 2026-11-27): a KV-head count the
-  probe set has no fit for now stops with a `KeyError` naming the count and the counts it has
-  (test `test_missing_kv_head_count_names_it`). The S models (KV heads 40 / 40 / 8 / 8) are all in
-  the probe's `cat_kv_heads` [4, 8, 32, 40]; frozen picks unchanged (`tests/test_frozen_picks.py`).
-- Still to build: 4-GPU runner, stage-A list builder, probe config for the 4 big models, S1 runbook
-  (`new-plan.md`, "S runs").
+Box clock is UTC (EST + 5 h). Hop as always: etracker2 -> the box's alias. One command per step,
+in tmux; nothing chained.
+
+**Night, Sun 11/29 2:45 am (~45 min if the weights are there):**
+
+1. `cd ~/mig_pp && git pull && git log --oneline -1` (the commit with `s_study.sh`); the venv's
+   `python3` has torch: `python3 -c 'import torch; print(torch.__version__, torch.cuda.device_count())'`.
+2. Weights: `python3 download_models.py --check --only vicuna_13b llama_13b qwen_14b mistral_24b`;
+   if any is missing, the same without `--check` (~130 GB in all; Llama-2 is gated: HF token first).
+3. MIG on all 4 GPUs (skip what `nvidia-smi -L` already shows): `sudo nvidia-smi -mig 1` (a GPU
+   reset may be needed), then `for g in 0 1 2 3; do sudo nvidia-smi mig -i $g -cgi 9,14,19,19 -C; done`;
+   `nvidia-smi -L` must show 3g.40gb, 2g.20gb, 1g.10gb, 1g.10gb under each GPU.
+4. `./s_study.sh stageA --dry-run` -> "check: OK", 4 lanes, 782 splits. Record hostname / GPU UUIDs
+   in `setup.md` later.
+5. `./s_study.sh smoke` (~10 min): one config per lane, Qwen-14B head-only; must end in PASS.
+6. `./s_study.sh stageA` (~14 h, lanes balanced). First lines: "condition: governors N performance", every GPU
+   "locked" at its max. Then sleep.
+
+**Sunday ~6:00 pm handoff (one session, ~2 h).** Box alias: chameleon-tacc1 via etracker2.
+
+1. Box: `./run_parallel.sh status` -> every lane done. Export stage A:
+   `NAME=s1_stageA; cd ~/mig_pp; D=$(grep '^s1_stageA ' investigation_runs.txt | tail -1 | cut -d' ' -f2); tar czf ~/$NAME.tgz investigation_runs.txt s_study.log s_gpu.csv s_cpu.txt "$D" && ls -lh ~/$NAME.tgz`
+2. Box: `./s_study.sh probes` (~40 min: CPU + MIG probe per GPU, one GPU after the other), then
+   `tar czf ~/s1_probes.tgz probes_s1_gpu* && ls -lh ~/s1_probes.tgz`.
+3. Mac, for each NAME (s1_stageA, s1_probes):
+   `N=NAME; ssh etracker2 "scp chameleon-tacc1:/home/cc/$N.tgz ~/" && scp etracker2:"~/$N.tgz" ~/Desktop/AP/logs/ && cd ~/Desktop/AP/logs && mkdir -p $N && tar xzf $N.tgz -C $N`
+4. Mac: probe sets -> freeze the graph and GPipe picks for 4 models x 14 pairs into `s1_picks.py`
+   (GRAPH, GPIPE = {model: {pair: split}}), each pair from its lane's GPU probe set; pre-register in
+   SCORING.md before stage A's data is opened (the freeze script is still to write).
+5. Mac: `s1_finish_check.py` (counts only) -> ALL OK. Then `s1_lists.py` with CONFIG stage="B": it
+   refuses without `s1_picks.py`, works out the cap from the time left (start = now + 20 min, stop
+   Mon 2:00 pm EST, x1.05 on stage A's own job times), writes `s1_stageB_split_order.py`. Commit both.
+6. Box: `git pull`, `./s_study.sh stageB --dry-run`, then
+   `./s_study.sh stageB --stop-at '2026-11-30 14:00'` (picks and baselines run first in every lane;
+   the deadline only cuts refinement).
+
+**Mon 11/30 2:00 pm:** export stage B; the lease ends 2:30 pm EST.
 
 ## After Run B completes (mig5, user's call 2026-11-26)
 

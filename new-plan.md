@@ -176,61 +176,94 @@ Budget: ~165 box-hours; the list above is over it, so Llama-2 goes first if need
 
 ## S runs: S1 Sun 11/29 2:45 am - Mon 11/30 2:30 pm EST + S2 Mon 12/14 2:55 pm - Tue 12/15 2:30 pm EST, 4 x A100-SXM4-80GB
 
-**Revised 2026-11-28** (user): the leases are 35 h 45 min and 23 h 35 min, not 56 h + 24 h. A grid
-plus refinement no longer fits, so the search is seeded from earlier data. Replaces the 11/26 plan
-(coarse grid, day-1 thread block, oracle_v2 "timing only").
+**Revised 2026-11-28 (user), final for S1.** The leases are 35 h 45 min and 23 h 35 min. Replaces the
+11/26 plan (coarse grid, day-1 thread block) and the first 11/28 draft (seeds from oracle_v2).
 
-Decided:
-- Big models only, **all 4 in parallel, one model per GPU lane**: GPU 0 Vicuna-13B, GPU 1
-  Llama-2-13B, GPU 2 Qwen2.5-14B, GPU 3 Mistral-Small-24B. All 14 pairs, B128 skipped. The 7B models
-  stay on PCIe (oracle_v2's 7B SXM4 runs remain single-run supplementary data).
-- **Main condition only:** `performance` + GPU clock locked + `OMP_NUM_THREADS=1`. No day-1
-  default-threads block, no `schedutil` block.
-- **Probes on the S machine:** v7.1 on all 4 GPUs at the start of S1 (main condition), then the
-  step-3 gate. S2: probe check at the start (full re-probe if it is a different card). ILP picks
-  (graph primary, GPipe for comparison) come from the S1 probes and are frozen on the Mac before any
-  S1 benchmark data is opened.
-- **Split selection, per model and pair** (every split through `memory_limits`, 0 predicted OOM):
-  1. oracle_v2 SXM4 (`oracle_v2/intra_gpu/80gb/40_20_10_10/`, same card type and setup, default
-     condition, 41-46 splits per pair, all 14 pairs): its near-best group, their one-layer moves
-     and rank 2 <-> rank 3 swaps;
-  2. the P-run pattern (PCIe, main condition): the best split's shape follows the microbatch count
-     (few microbatches -> rank 0 heavy, many -> toward balanced); the splits along that line,
-     scaled to each model's layer count;
-  3. the frozen ILP picks (graph + GPipe) and the baselines (even where it fits, GPC 3:2:1:1,
-     memory 4:2:1:1).
-- **Stages per lane:** S1 = A (the list above, ~60% of S1) + B (refinement around A's 3% group,
-  Run B step-2 rules, capped). S2 = C (2nd run of the 3% group + picks + baselines) + D (3rd run only
-  for pairs the noise check flags; Run B rule: median repeat difference > 0.5% or any split > 2%).
-  The picks go at the end of stage A's list (the freeze runs while A runs).
-- Paper wording: "best measured split from a search seeded by earlier measurements on the same
-  hardware, then local refinement" (weaker than a model-independent sweep; say so).
+**Setup.** Big models only, **all 4 in parallel, one model per GPU lane**: GPU 0 Vicuna-13B, GPU 1
+Llama-2-13B, GPU 2 Qwen2.5-14B, GPU 3 Mistral-Small-24B; MIG 40/20/10/10 on each GPU; all 14 pairs,
+B128 skipped. **Main condition only:** `performance` governor + every GPU's SM clock locked +
+`OMP_NUM_THREADS=1` (no default-threads block, no `schedutil` block). Vicuna-13B and Llama-2-13B run
+**the same lists** (user, 2026-11-28): each model's best comes from its own search, no surface
+stitched across two cards, and the pair doubles as a card-to-card replication. The 7B models stay
+on PCIe (oracle_v2's 7B SXM4 runs remain single-run supplementary data).
 
-Budget (run time per lane ~33 h in S1 after ~2 h setup + probes and a 30 min export buffer, ~21 h
-in S2; min per split from `wip/s1_build_lists.py`):
+**Stages (as Run B on PCIe: placed, refined, confirmed).**
 
-| GPU | Model | Min per split | Splits in ~54 h | Per pair |
+| Stage | Lease | What |
+|---|---|---|
+| A | S1 | pattern-placed splits, below |
+| B | S1 | one-layer moves (and the rank 2 <-> 3 swap) around A's 3% group, capped per pair; the frozen graph and GPipe picks and the baselines (even where it fits, GPC 3:2:1:1, memory 4:2:1:1) |
+| C | S2 | 2nd run of the 3% group after A+B, the picks and the baselines |
+| D | S2 | 3rd run only for pairs whose repeat differences have median > 0.5% or any split > 2% |
+
+**Stage-A rule (one rule for all 4 models; `s1_lists.py`).** Centre per microbatch count = Mistral-7B's
+best split on the 40GB card under the main condition (Run B steps 1-2: [23, 6, 2, 1], [20, 9, 2, 1],
+[17, 9, 4, 2], [16, 9, 4, 3] at 2, 4, 8, 16 microbatches; used to place the search only, never for
+the ILP), scaled to the model's layer count; 32 microbatches reuse 16's (the 40GB card has no
+32-microbatch pair). Vicuna-7B's winners agree within 1 layer.
+
+| Microbatches | Centre, 40 layers / 48 layers | Points around it |
+|---|---|---|
+| 2 | [29, 8, 2, 1] / [35, 9, 3, 1] | along the ridge (more on rank 0 = less on rank 1): rank 0 = centre +- w in steps of 2, rank 2 = centre +- 1, rank 3 = centre, rank 1 = the rest |
+| 4 | [25, 11, 3, 1] / [30, 14, 3, 1] | rank 0 = centre +- w, rank 1 = centre +- 1 (1-layer steps), rank 3 = centre, rank 2 = the rest |
+| 8 | [21, 11, 5, 3] / [26, 13, 6, 3] | same |
+| 16, 32 | [20, 11, 5, 4] / [24, 14, 6, 4] | same |
+
+Why these steps (measured, Run B on PCIe): at 2 microbatches the near-best region is a flat ridge
+(rank 0 23-27 and rank 1 3-6 of 32 within ~1%), so a step of 2 lands inside the 3% group; at 4+ the
+minimum is sharp (rank 0 +-1 costs 0.1-1.8%, rank 1 +-1 up to 3.8%; oracle_v2 on SXM4 1.6-4.3%), so
+1-layer steps. Rank 3 at the floor at 2-4 microbatches (+1 costs 0.7-5.4%). Every split has >= 1
+layer on ranks 0-2 and fits in memory at its pair (`memory_limits`).
+
+**Every model gets the same lists** (user, 2026-11-28): w = 4 at 2 microbatches, 2 at 4+, for all 4
+models; counts differ only by memory and Qwen's 48 layers. **Lanes are balanced by moving whole
+pairs** of the heavier models (Mistral-24B, Qwen) to the lanes that would finish first; a pair's
+splits all run on one card, and it stays on that card in stage B (its picks use that GPU's probe set).
+
+| GPU | Home model | Splits (home) | Lane runs | Stage A (oracle_v2 job times, x1.1) |
 |---|---|---|---|---|
-| 0 | Vicuna-13B | ~3.2 | ~1,000 | ~72 |
-| 1 | Llama-2-13B | ~3.2 | ~1,000 | ~72 |
-| 2 | Qwen2.5-14B | ~3.8 | ~850 | ~61 |
-| 3 | Mistral-Small-24B | ~5.1 | ~635 | ~45 |
+| 0 | Vicuna-13B | 188 | its 14 pairs, then Mistral-24B (32,2), Qwen (8,4) | ~13.9 h |
+| 1 | Llama-2-13B | 188 | its 14 pairs, then Mistral-24B (64,2) | ~14.4 h |
+| 2 | Qwen2.5-14B | 206 | its other 13 pairs | ~13.8 h |
+| 3 | Mistral-Small-24B | 200 | its other 12 pairs | ~13.6 h |
 
-For scale: a 3-layer grid alone (4-layer for Qwen) is 27.5 / 27.5 / 29.7 / 51.8 h per lane.
+782 splits in all, 56 jobs. `s1_lists.balance()` writes the assignment into the module (LANE_JOBS).
 
-Engineering before Sun 11/29 2:45 am EST: a 4-GPU runner (`clock_study.sh` locks and checks GPU 0
-only and accepts only the 40GB hosts), the stage-A list builder, probe config for the 4 big models,
-the S1 runbook. Done 2026-11-28: `layer_ops.py` names a KV-head count the probe set lacks (the S
-models have 40 / 40 / 8 / 8, all probed).
+**oracle_v2 is an indicator, not a seed** (user, 2026-11-28): default condition (`schedutil`, default
+threads), and its lists stopped at rank 0 <= 23 (28 for Qwen) and rank 1 <= 10-11, budget caps in
+`layer_limits.py`; its best sits on that edge at many pairs. Its job wall times give the hours above.
 
-Stage-A size is set from time, not a fixed count: ~60% of S1's ~33 h = ~20 h per lane, i.e. about
-26 splits per pair for the 13B models, ~22 for Qwen, ~16 for Mistral-24B at the mean minutes above.
-Per-split time grows with batch, so the list builder prints each lane's estimated hours from the
-generated per-pair lists (per-pair timings from `wip/s1_build_lists.py`), and each lane must be
-<= ~20 h before launch; what is left is stage B's time on that GPU.
+**Qwen-14B: the same rule, no special case** (user, 2026-11-28). Its last rank may hold 0 layers (head
+only; per-job `min_last_rank_layers=0` in `s1_config.py`, `layer_limits.py` unchanged), so stage B's
+one-layer moves can reach rank 3 = 0; the S1 smoke runs one head-only split ([30, 10, 8, 0]) because
+that path never ran on 80GB. If mig5's Qwen-7B run (after Mistral) shows something Qwen-specific,
+S2 adds an extension for Qwen before stage C.
 
-Open: may Run B's Mistral-7B data be opened for the pattern (its picks are frozen), or Vicuna-7B
-only; per-pair caps equal by time (above) or one count for all.
+**Probes move to the Sunday handoff** (user, 2026-11-28): stage A does not need them; only stage B
+needs the frozen picks. Stage A's data stays sealed (counts only) until the picks are frozen.
+
+**S1 schedule (EST):**
+
+| When | What | User |
+|---|---|---|
+| Sun 11/29 2:45 am | MIG 40/20/10/10 on 4 GPUs, weights check, `./s_study.sh stageA --dry-run`, `./s_study.sh smoke`, then `./s_study.sh stageA` (~3:30 am) | ~45 min if the weights are on the box (~130 GB to download otherwise) |
+| Sun ~5:00-6:00 pm | stage A ends (~13.6-14.4 h per lane) | - |
+| Sun ~6:00 pm | one session: export A; probes on all 4 GPUs (~1 h); freeze the picks on the Mac (~30 min); finish check (counts); build the B lists; `./s_study.sh stageB --stop-at '2026-11-30 14:00'` (~8:00 pm) | ~2 h |
+| Sun ~8:00 pm - Mon 11/30 2:00 pm | stage B (~18 h per lane) | - |
+| Mon 2:00-2:30 pm | export; the lease ends 2:30 pm | export |
+
+**Code.** `s1_lists.py` (stage-A rule) -> `s1_stageA_split_order.py`; `s1_config.py` (run_parallel.sh
+config: one job per pair, MIG UUIDs from `nvidia-smi -L`, 40/20/10/10 checked); `s_study.sh` (the
+4-GPU main-condition wrapper: smoke / stageA / stageB, `--dry-run`, `--stop-at` in US Eastern);
+`tests/test_s1.py` (rule, planner, fake-box runs). Also: `s_study.sh probes` (per GPU, one after the other; `MEASURE_MIG_GPU` picks
+the MIG probe's GPU), `s1_finish_check.py` (counts only), and stage B in `s1_lists.py` (stage="B"):
+its cap is the largest number of refinement splits per pair, the same for every pair, that keeps
+every lane within the time from its start to Mon 2:00 pm EST (x1.05 on stage A's own job times;
+probes excluded). Still to write before the Sunday ~6 pm handoff: the S1 freeze script
+(`s1_picks.py` from the four GPUs' probe sets).
+
+**Paper wording:** "best measured split from a search placed by the 40GB card's measured pattern,
+refined locally and confirmed by repeats"; say that the placement used another card's data.
 
 ## What the paper gets
 
