@@ -47,7 +47,7 @@ BY_PAIR = {
     (32, 16): [[26, 4, 1, 1], [25, 5, 1, 1], [24, 6, 1, 1], [18, 10, 3, 1], [18, 8, 4, 2], [14, 8, 6, 4], [13, 8, 6, 5], [12, 8, 6, 6], [12, 10, 5, 5]],
 }
 
-# Fill-ins from the 2026-11-12 oracles (fill-in-runs.md): gaps around each pair's winner and
+# Fill-ins from the 2026-11-12 oracles (docs/archive/fill-in-runs.md): gaps around each pair's winner and
 # untested predictions of the simple step-time model. Appended to BY_PAIR, skipping duplicates.
 FILL_IN = {
     (32, 16): [[19, 10, 2, 1], [20, 9, 2, 1], [21, 8, 2, 1], [19, 9, 3, 1]],

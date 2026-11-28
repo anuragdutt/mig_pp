@@ -74,7 +74,7 @@ NIGHT = [
     [QWEN[3]],                  # GPU 3
 ]
 
-# PCIe vs SXM4 check (checking-diff.md): re-run already-measured configs on the PCIe box.
+# PCIe vs SXM4 check (docs/archive/checking-diff.md): re-run already-measured configs on the PCIe box.
 # Run this set twice, as two separate `start`s: the second pass measures the box's own noise.
 CARD_CHECK_PAIRS = [(16, 4), (16, 8), (32, 16), (64, 2)]
 CARD_CHECK = [
