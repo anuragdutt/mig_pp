@@ -6,7 +6,7 @@
 #
 #   ./s_study.sh probes   probe v7.1 on each GPU in turn (CPU probe, then MIG probe on that GPU's
 #                         slices) -> probes_s1_gpu<N>/ (~10 min per GPU); no benchmark
-#   ./s_study.sh smoke    one tiny config per lane (Qwen-14B with a head-only last rank) + verdict
+#   ./s_study.sh smoke    one tiny config per lane (the front-loaded split, >= 1 layer per rank) + verdict
 #   ./s_study.sh stageA   S1 stage A: s1_stageA_split_order.py (~11-12 h per lane)
 #   ./s_study.sh stageB   S1 stage B: s1_stageB_split_order.py (written at the Sunday handoff)
 #   options: --dry-run                  the planner's check and the plan; nothing is touched

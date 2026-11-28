@@ -18,8 +18,8 @@ Analysis scripts (Mac, not in the repo) live in the scratchpad:
 Tue 12/15 2:30 pm EST, exact. 4 big models in parallel, one per GPU, main condition only. Stages A
 (pattern-placed: Mistral-7B's 40GB main-condition bests scaled, ridge step 2 at 2 microbatches, 1-layer
 steps at 4+; the same lists for every model, lanes balanced by moving whole pairs, ~14 h), B (refinement + picks + baselines), C/D in S2 (repeats). Probes and the
-freeze move to one Sunday ~6 pm handoff. oracle_v2 = indicator only; Qwen same rule (head-only
-allowed); Vicuna and Llama same lists. Plan: `new-plan.md`, "S runs"; runbook: `TO-DO.md`, "S1
+freeze move to one Sunday ~6 pm handoff. oracle_v2 = indicator only; Qwen same rule; every rank >= 1 decoder
+layer for every model (SCORING.md, "Search space"); Vicuna and Llama same lists. Plan: `new-plan.md`, "S runs"; runbook: `TO-DO.md`, "S1
 runbook". Code: `s1_lists.py`, `s1_stageA_split_order.py`, `s1_config.py`, `s_study.sh`,
 `tests/test_s1.py` (15 pass). Built and tested (27 pass): `s_study.sh probes`, `s1_finish_check.py`, stage B in `s1_lists.py`
 (cap from the time left). To build before Sunday ~6 pm: the S1 freeze script (`s1_picks.py`).

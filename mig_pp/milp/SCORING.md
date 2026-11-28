@@ -26,6 +26,25 @@ runs it matches (run 10: `performance` + `OMP_NUM_THREADS=1`) are a diagnostic o
 check the GPU side of the model with the CPU effects removed. Do not report `clock="fast"`
 results as the ILP's accuracy.
 
+## Search space: every rank holds at least 1 decoder layer (rule, user, 2026-11-28)
+
+- **Every split, measured or picked by an ILP, puts >= 1 decoder layer on every MIG slice (rank).**
+  All models (Vicuna, Llama-2, Mistral, Qwen2.5, both sizes), both cards, every run from P3 Run B on.
+- Why: a pipeline stage runs decoder layers; a last slice holding only the output head is head
+  offloading, a different optimization. One problem definition for every model, the same space for
+  the ILP and the ground truth, and it matches the Mistral-7B pre-registration
+  (`min_last_rank_layers 1`). Memory never forces a head-only last rank for the models run now:
+  Qwen-7B's last 5GB slice holds 3 layers beside its 152k-vocab head, Qwen-14B's 10GB slice 9, at
+  every planned pair (`memory_limits.py`, the layouts' measured slice sizes).
+- Where it is enforced: in the split lists (`qwen7b_40gb_split_order.py`, `s1_lists.py` stages A and
+  B, every Run B module) and `min_last_rank_layers=1` in every ILP freeze. The runner takes explicit
+  lists as given; `layer_limits.HEAD_ONLY_LAST_RANK` and `parallel_config._inv_job` still permit 0
+  for the old sweeps and are left as they are.
+- Older head-only data (PCIe Qwen-7B run 3, the old qwen branches) is development data only.
+- Paper (limitations): "Every slice runs at least one decoder layer. Placing only the output head on
+  the last slice is a different optimization; for large-vocabulary models such as Qwen2.5 it may
+  lower latency at small microbatch counts, which we leave to future work."
+
 ## Development check: probe sets, nothing fitted (2026-11-16)
 
 `graph_placement` with `hardware_constants.CONSTANTS["mig1"]` / `["mig2"]` (probe_sets/*.json from

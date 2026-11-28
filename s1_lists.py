@@ -10,8 +10,8 @@ layer count. 32 microbatches reuse 16's centre (the 40GB card has no 32-microbat
   4+ microbatches  rank 0 = centre +- w, rank 1 = centre +- 1 (1-layer steps), rank 3 = centre,
                    rank 2 = the rest
 w (WIDTH) is the same for every model (user, 2026-11-28: every model gets the same lists). Every
-split has >= 1 layer on ranks 0-2, the centre's rank 3 (>= 1), and fits in memory at its pair
-(memory_limits). oracle_v2 seeds nothing.
+split has >= 1 decoder layer on every rank (SCORING.md, "Search space") and fits in memory at its
+pair (memory_limits). oracle_v2 seeds nothing.
 
 Lanes: GPU i runs its home model's pairs (LANES[i]), then, so that every lane takes about as long,
 whole pairs of the heavier models moved off their home lane (balance()); a pair's splits all run on
@@ -213,18 +213,17 @@ def read_run(run_dir):
 
 def refinement(model, pair, measured, group_pct):
     """Stage-B candidates for one pair, best first: one-layer moves and the rank 2 <-> 3 swap of
-    every split within group_pct of the pair's best, not measured, fitting in memory; sorted by
-    (fastest parent, split)."""
+    every split within group_pct of the pair's best, not measured, >= 1 layer on every rank
+    (SCORING.md, "Search space"), fitting in memory; sorted by (fastest parent, split)."""
     shape = memory_limits.REFERENCE_SHAPES[model]
     mm = memory_limits.MemoryModel(shape)
-    min_last = 0 if model == "qwen_14b" else 1
     med = {s: statistics.median(v) for s, v in measured.items()}
     best = min(med.values())
     parents = {}
     for p in (s for s, v in med.items() if v <= best * (1 + group_pct / 100)):
         for c in one_layer_moves(p) + [(p[0], p[1], p[3], p[2])]:
             parents[c] = min(parents.get(c, float("inf")), med[p])
-    ok = [(v, c) for c, v in parents.items() if c not in med and min(c[:3]) >= 1 and c[3] >= min_last
+    ok = [(v, c) for c, v in parents.items() if c not in med and min(c) >= 1
           and not mm.oom_ranks(list(c), *pair, SLICE_GB)]
     return [list(c) for _, c in sorted(ok)]
 
@@ -297,6 +296,13 @@ def main_b(config):
     problems += [f"{m} {p}: no wall time in stage A" for m, p in sorted(want) if not a_data.get((m, p), {}).get("sec")]
     problems += [f"{m} {p}: no frozen pick" for m, p in sorted(want)
                  if p not in picks.GRAPH.get(m, {}) or p not in picks.GPIPE.get(m, {})]
+    for m, p in sorted(want):  # a pick outside the search space never reaches the GPU
+        layers = memory_limits.REFERENCE_SHAPES[m]["L"]
+        for name, table in (("GRAPH", picks.GRAPH), ("GPIPE", picks.GPIPE)):
+            s = table.get(m, {}).get(p)
+            if s is not None and (len(s) != 4 or sum(s) != layers or min(s) < 1):
+                problems.append(f"{m} {p}: {name} pick {list(s)} breaks the search space "
+                                f"(4 ranks, {layers} layers, >= 1 on every rank; SCORING.md)")
     if problems:
         raise SystemExit("NO LIST WRITTEN:\n  " + "\n  ".join(problems))
     tz = zoneinfo.ZoneInfo("America/New_York")

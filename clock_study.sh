@@ -100,11 +100,11 @@ for a in "$@"; do
     case "$a" in
         --dry-run) DRY=1 ;;
         --probes) PROBES=1 ;;
-        runB_step1 | runB_step2 | runB_step3 | runB_step3_rerun | runB_post | vicuna_topup)
+        runB_step1 | runB_step2 | runB_step3 | runB_step3_rerun | runB_post | vicuna_topup | qwen_step1)
             [ -z "$PRESET" ] || { echo "clock_study.sh: two presets ('$PRESET', '$a')" >&2; exit 2; }
             PRESET="$a" ;;
         *) echo "clock_study.sh: unknown argument '$a' (--dry-run, --probes, or a preset:" \
-               "runB_step1 runB_step2 runB_step3 runB_step3_rerun runB_post vicuna_topup)" >&2; exit 2 ;;
+               "runB_step1 runB_step2 runB_step3 runB_step3_rerun runB_post vicuna_topup qwen_step1)" >&2; exit 2 ;;
     esac
 done
 # Mistral-7B, main condition, 1 pass over SPLIT_MODULE.ALL unless set otherwise; "module" = the pairs
@@ -128,6 +128,11 @@ case "$PRESET" in
         # is cleared at start anyway)
         MODEL="vicuna_7b"; SPLIT_MODULE="vicuna7b_topup_split_order"; EXPECT_SPLITS=""; STEP_TAG="vtop"
         VALIDATE="module"; VALIDATE_PASSES=2; NOTIFY_LABEL="P3 Vicuna topup" ;;
+    qwen_step1)
+        # Qwen2.5-7B step 1 (user, 2026-11-28): Mistral's step-1 rule scaled to 28 layers, 101 splits
+        # per pair, all 9 pairs, one run each; every rank >= 1 decoder layer (SCORING.md, "Search space")
+        MODEL="qwen_7b"; SPLIT_MODULE="qwen7b_40gb_split_order"; EXPECT_SPLITS=101; EXPECT_LAYERS=28
+        STEP_TAG="s1"; NOTIFY_LABEL="P3 Qwen step1" ;;
 esac
 [ "$PROBES" = 0 ] || NOTIFY_LABEL="$PROBE_LABEL"
 PYTHON="${PYTHON:-python3}"

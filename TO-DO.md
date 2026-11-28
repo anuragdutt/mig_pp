@@ -71,7 +71,7 @@ count splits, so run the finish check to ALL OK first.
 
 - **Qwen2.5-7B runs on mig5 after Mistral is complete** (user, 2026-11-27): a held-out
   main-condition run, not a fully blind test (its development check under default conditions is
-  already scored in `SCORING.md`); say so in the paper. Needs its own split list (it may put 0 layers on the last rank), probe-gated picks
+  already scored in `SCORING.md`); say so in the paper. Split list: `qwen7b_40gb_split_order.py` (101 per pair, >= 1 layer on every rank; preset `qwen_step1`), probe-gated picks
   (the bias GEMM question: v7.1's 3-D GEMMs are in the mig5 probe set), frozen before its data.
 
 - Rank 0 = 25 (12 splits per pair) and ranks 2 / 3 swapped (78 per pair): ~25 h.
@@ -92,7 +92,7 @@ in tmux; nothing chained.
    `nvidia-smi -L` must show 3g.40gb, 2g.20gb, 1g.10gb, 1g.10gb under each GPU.
 4. `./s_study.sh stageA --dry-run` -> "check: OK", 4 lanes, 782 splits. Record hostname / GPU UUIDs
    in `setup.md` later.
-5. `./s_study.sh smoke` (~10 min): one config per lane, Qwen-14B head-only; must end in PASS.
+5. `./s_study.sh smoke` (~10 min): one config per lane (front-loaded split, >= 1 layer per rank); must end in PASS.
 6. `./s_study.sh stageA` (~14 h, lanes balanced). First lines: "condition: governors N performance", every GPU
    "locked" at its max. Then sleep.
 

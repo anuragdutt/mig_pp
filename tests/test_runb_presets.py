@@ -25,13 +25,17 @@ import vicuna7b_topup_split_order as vtop  # noqa: E402
 PAIRS = step1.PAIRS
 
 
-def dry_run(args, modules=None):
-    """(exit code, output) of `clock_study.sh <args> --dry-run`; modules: {name: ALL dict} written beside it."""
+def dry_run(args, modules=None, raw=None):
+    """(exit code, output) of `clock_study.sh <args> --dry-run`; modules: {name: ALL dict} written beside it;
+    raw: {name: module source} written beside it (it shadows the repo's module of that name)."""
     with tempfile.TemporaryDirectory() as d:
         shutil.copy(os.path.join(REPO, "clock_study.sh"), d)
         for name, lists in (modules or {}).items():
             with open(os.path.join(d, name + ".py"), "w") as f:
                 f.write("ALL = " + repr(lists) + "\n")
+        for name, text in (raw or {}).items():
+            with open(os.path.join(d, name + ".py"), "w") as f:
+                f.write(text)
         env = dict(os.environ, INV_HOST="mig5", PYTHON=sys.executable, PYTHONPATH=REPO, CLOCK_NOTIFY_TOPIC="")
         r = subprocess.run(["bash", os.path.join(d, "clock_study.sh"), *args, "--dry-run"], cwd=d, env=env,
                            capture_output=True, text=True, timeout=120)
@@ -63,7 +67,8 @@ class Presets(unittest.TestCase):
             self.assertEqual(blocks(out), [(f"{b},{mb}", len(FAKE[(b, mb)])) for b, mb in PAIRS])
 
     def test_step2_without_its_module_stops(self):
-        code, out = dry_run(["runB_step2"])
+        # The step-2 module is committed now: a stand-in that fails to import plays the missing one.
+        code, out = dry_run(["runB_step2"], raw={"mistral7b_step2_split_order": "raise ImportError('missing (test)')\n"})
         self.assertNotEqual(code, 0)
         self.assertIn("STOP: split lists", out)
         self.assertEqual(blocks(out), [])
@@ -75,7 +80,8 @@ class Presets(unittest.TestCase):
         self.assertEqual(blocks(out), [("32,2", len(flagged[(32, 2)])), ("8,4", len(flagged[(8, 4)]))])
 
     def test_rerun_without_module_stops_before_anything(self):
-        code, out = dry_run(["runB_step3_rerun"])
+        # The noise check may have written the real module in the working tree: hide it.
+        code, out = dry_run(["runB_step3_rerun"], raw={"mistral7b_step3b_split_order": "raise ImportError('missing (test)')\n"})
         self.assertEqual(code, 2, out)
         self.assertIn("no pairs from mistral7b_step3b_split_order", out)
 
@@ -90,6 +96,12 @@ class Presets(unittest.TestCase):
         want = [(f"{b},{mb}", len(v)) for (b, mb), v in vtop.ALL.items()]
         self.assertEqual(blocks(out), want + want)  # 2 passes
         self.assertIn("model vicuna_7b", out)
+
+    def test_qwen_step1(self):
+        code, out = dry_run(["qwen_step1"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(blocks(out), [(f"{b},{mb}", 101) for b, mb in PAIRS])
+        self.assertIn("model qwen_7b", out)
 
     def test_unknown_and_two_presets(self):
         self.assertEqual(dry_run(["runB_step4"])[0], 2)

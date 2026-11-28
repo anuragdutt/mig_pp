@@ -5,8 +5,8 @@ then pairs moved over to balance the lanes), each job one pair with that pair's 
 parallel_plan.py (plain Python, torch-free); s_study.sh sets the env:
   S_SPLIT_MODULE  the stage's module (default s1_stageA_split_order): LANES, ALL[model][pair],
                   LANE_JOBS; a stage-B entry (model, pair, part) takes PARTS[part][model][pair]
-  S_SMOKE=1       one job per lane at its first pair; Qwen-14B's smoke split puts 0 layers on the
-                  last rank (head only), so the head-only path runs once on 80GB before stage B
+  S_SMOKE=1       one job per lane at its first pair (the planner's front-loaded smoke split)
+Every rank holds >= 1 decoder layer, for every model (SCORING.md, "Search space"; user, 2026-11-28).
 MIG UUIDs come from `nvidia-smi -L` (MIG_PARALLEL_SMI_L: a saved copy, for the tests): each of the
 4 GPUs must be an A100-SXM4-80GB holding exactly 3g.40gb + 2g.20gb + 1g.10gb + 1g.10gb, else loading
 this file fails and nothing is launched.
@@ -26,8 +26,6 @@ MODELS = {
 SLICE_GB = [40, 20, 10, 10]
 GPU_NAME = "A100-SXM4-80GB"  # the paper's second card; an 80GB PCIe card has the same slice sizes
 PROFILES = ["3g.40gb", "2g.20gb", "1g.10gb", "1g.10gb"]
-# Qwen-14B may put 0 layers on the last rank (user, 2026-11-28); every other model >= 1.
-HEAD_ONLY = {"qwen_14b"}
 
 _module = importlib.import_module(os.environ.get("S_SPLIT_MODULE", "s1_stageA_split_order"))
 S1_LANES = list(_module.LANES)
@@ -58,12 +56,8 @@ def _jobs(gpu):
     for entry in _module.LANE_JOBS[gpu]:
         model, pair = entry[0], tuple(entry[1])
         splits = _module.PARTS[entry[2]][model][pair] if len(entry) == 3 else _module.ALL[model][pair]
-        job = dict(model=model, batch_mb_pairs=[list(pair)], splits=[list(s) for s in splits])
-        if model in HEAD_ONLY:
-            job["min_last_rank_layers"] = 0
-            if _smoke:  # the planner's smoke split = the front-loaded one: [30, 10, 8, 0]
-                job["layer_limits"] = [30, 10, 8, 9]
-        jobs.append(job)
+        jobs.append(dict(model=model, batch_mb_pairs=[list(pair)], splits=[list(s) for s in splits],
+                         min_last_rank_layers=1))
     return jobs[:1] if _smoke else jobs
 
 

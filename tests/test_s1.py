@@ -152,7 +152,7 @@ class Config(unittest.TestCase):
             self.assertEqual(lane_of[(j["model_key"], tuple(j["batch_mb_pairs"][0]))], gpu)
             self.assertEqual(len(j["batch_mb_pairs"]), 1)
             self.assertEqual(j["splits"], mod.ALL[j["model_key"]][tuple(j["batch_mb_pairs"][0])])
-            self.assertEqual(j["min_last_rank_layers"], 0 if j["model_key"] == "qwen_14b" else 1)
+            self.assertEqual(j["min_last_rank_layers"], 1)  # every rank >= 1 decoder layer
             self.assertEqual(j["slice_gb"], [40, 20, 10, 10])
         env = (Path(p.stdout.strip().splitlines()[-1]) / "gpu0" / "01_vicuna_13b" / "job.env").read_text()
         self.assertIn("OMP_NUM_THREADS=1", env)
@@ -162,9 +162,10 @@ class Config(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         jobs = {j["model_key"]: j for j in self.jobs(p.stdout.strip().splitlines()[-1])}
         self.assertEqual(set(jobs), set(DIRS))
-        self.assertEqual(jobs["qwen_14b"]["splits"], [[30, 10, 8, 0]])  # head-only last rank
-        mm = ml.MemoryModel(ml.REFERENCE_SHAPES["qwen_14b"])
-        self.assertEqual(mm.oom_ranks([30, 10, 8, 0], 8, 4, [40, 20, 10, 10]), [])
+        for key, j in jobs.items():  # the front-loaded split: >= 1 layer everywhere, fits at (8, 4)
+            self.assertTrue(min(j["splits"][0]) >= 1, j["splits"])
+            self.assertEqual(ml.MemoryModel(ml.REFERENCE_SHAPES[key]).oom_ranks(j["splits"][0], 8, 4, [40, 20, 10, 10]), [])
+        self.assertEqual(jobs["qwen_14b"]["splits"], [[28, 10, 9, 1]])
         for j in jobs.values():
             self.assertEqual((j["batch_mb_pairs"], j["max_new_tokens"], len(j["splits"])), ([[8, 4]], 8, 1))
 
@@ -298,11 +299,22 @@ class StageB(unittest.TestCase):
                 for s in b.ALL[m][p]:
                     self.assertNotIn(tuple(s), measured)
                     self.assertEqual(mm.oom_ranks(s, *p, s1_lists.SLICE_GB), [])
-                    self.assertGreaterEqual(min(s[:3]), 1)
-                    self.assertGreaterEqual(s[3], 0 if m == "qwen_14b" else 1)
+                    self.assertGreaterEqual(min(s), 1)  # every rank >= 1 decoder layer
                 for base in s1_lists.baselines(ml.REFERENCE_SHAPES[m]["L"]):  # every baseline that fits is measured
                     if not mm.oom_ranks(base, *p, s1_lists.SLICE_GB):
                         self.assertIn(base, b.PARTS["fixed"][m][p] + a.ALL[m][p], (m, p))
+
+    def test_pick_outside_the_space_stops(self):
+        import s1_stageA_split_order as mod
+        graph = {m: {p: mod.ALL[m][p][0] for p in mod.ALL[m]} for m in mod.LANES}
+        graph["qwen_14b"][(8, 4)] = [30, 10, 8, 0]  # head-only
+        gpipe = {m: {p: mod.ALL[m][p][0] for p in mod.ALL[m]} for m in mod.LANES}
+        (self.tmp / "picks_bad.py").write_text(f"GRAPH = {graph!r}\nGPIPE = {gpipe!r}\n")
+        with self.assertRaises(SystemExit) as e:
+            self.build(18, picks="picks_bad")
+        self.assertIn("GRAPH pick [30, 10, 8, 0] breaks the search space", str(e.exception))
+        self.assertFalse((self.tmp / "s1_stageB_split_order.py").exists())
+        sys.modules.pop("picks_bad", None)
 
     def test_no_picks_no_list(self):
         with self.assertRaises(SystemExit) as e:

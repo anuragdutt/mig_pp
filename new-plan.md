@@ -40,7 +40,7 @@ GPU.
 | Vicuna | Vicuna-7B | Vicuna-13B (+7B) | development model; Llama shapes |
 | Llama-2 | Llama-2-7B | Llama-2-13B (+7B) | same shapes as Vicuna; untouched on PCIe |
 | Mistral | Mistral-7B | Mistral-Small-24B (+7B) | GQA; 7B run 16 measured, sealed |
-| Qwen2.5 | Qwen2.5-7B | Qwen2.5-14B (+7B) | GQA, GEMMs with bias (needs the bias probe), 28 layers, last rank may hold only the head |
+| Qwen2.5 | Qwen2.5-7B | Qwen2.5-14B (+7B) | GQA, GEMMs with bias (needs the bias probe), 28 layers; >= 1 layer on every rank like every model (SCORING.md, "Search space") |
 
 > **Superseded 2026-11-27/28 (repeats and condition).** Repeats now follow the Run B rule: a 2nd run
 > of the 3% group plus picks and baselines, and a 3rd run only for pairs whose repeat differences have
@@ -233,11 +233,10 @@ splits all run on one card, and it stays on that card in stage B (its picks use 
 threads), and its lists stopped at rank 0 <= 23 (28 for Qwen) and rank 1 <= 10-11, budget caps in
 `layer_limits.py`; its best sits on that edge at many pairs. Its job wall times give the hours above.
 
-**Qwen-14B: the same rule, no special case** (user, 2026-11-28). Its last rank may hold 0 layers (head
-only; per-job `min_last_rank_layers=0` in `s1_config.py`, `layer_limits.py` unchanged), so stage B's
-one-layer moves can reach rank 3 = 0; the S1 smoke runs one head-only split ([30, 10, 8, 0]) because
-that path never ran on 80GB. If mig5's Qwen-7B run (after Mistral) shows something Qwen-specific,
-S2 adds an extension for Qwen before stage C.
+**Qwen-14B: the same rule, no special case** (user, 2026-11-28). **Every rank holds >= 1 decoder layer,
+for every model** (rule in SCORING.md, "Search space"): no head-only last rank, in stage A, stage B
+and the ILP freezes. If mig5's Qwen-7B run (after Mistral) shows something Qwen-specific, S2 adds
+an extension for Qwen before stage C.
 
 **Probes move to the Sunday handoff** (user, 2026-11-28): stage A does not need them; only stage B
 needs the frozen picks. Stage A's data stays sealed (counts only) until the picks are frozen.
