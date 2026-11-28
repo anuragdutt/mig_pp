@@ -376,6 +376,11 @@ def layer_us(classified, prims, loaded=False):
             if points and f"{key}_points" in prims:
                 us = _grid_us(prims[f"{key}_points"], "mb", "L", op["mb"], op["L"])
             else:
+                if f"{key}_rate" not in prims:  # no fit for this KV-head count and no generic one: say which
+                    have = sorted(int(k[len("kv_append_kv"):-len("_rate")]) for k in prims
+                                  if k.startswith("kv_append_kv") and k.endswith("_rate"))
+                    raise KeyError(f"probe set has no kv_append fit for {op['kv']} KV heads (has {have}); "
+                                   f"add {op['kv']} to cat_kv_heads in measure_common.py and re-probe")
                 us = t(key, op["bytes"])
         else:
             prim = "device_copy" if kind == "copy" else "elementwise"

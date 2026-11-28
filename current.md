@@ -12,12 +12,21 @@ only where a reproducible miss changes the pick.
 Analysis scripts (Mac, not in the repo) live in the scratchpad:
 /private/tmp/claude-501/-Users-limarkdcunha-Desktop-AP-mig-pp/c0ab995b-d33b-4792-9f5b-944608cd1f31/scratchpad
 
-## NOW (2026-11-27, read this first in a new chat)
+## NOW (2026-11-28, read this first in a new chat)
 
-**Running:** P3 Run B step 1 on **mig5**, commit 2002413, started Thu 11/26 6:35 pm EST (box clock
-23:35 UTC), ~37.1 h, ends ~Sat 11/28 7:40 am EST. Mistral-7B, main condition, 9 pairs x 136 splits
-(`mistral7b_40gb_split_order.ALL`), 1 run each, sealed. The aborted Vicuna duplicate of 23:19 UTC is
-not data (`TO-DO.md`).
+**S runs revised 2026-11-28 (user):** S1 Sun 11/29 2:45 am - Mon 11/30 2:30 pm EST (35 h 45 min), S2
+Mon 12/14 2:55 pm - Tue 12/15 2:30 pm EST (23 h 35 min), exact. All 4 big models in parallel, one
+per GPU, main condition only, probes on the S machine first. Search seeded from oracle_v2 SXM4 +
+the P-run pattern + frozen ILP picks + baselines (no grid, no day-1 thread block, no `schedutil`).
+Plan and budget: `new-plan.md`, "S runs". To build before S1: 4-GPU runner, stage-A list builder,
+probe config for the big models, S1 runbook. KV-head error in `layer_ops.py`: fixed 2026-11-28.
+Open: Mistral-7B data for the pattern yes/no; stage-A size per lane (by time, <= ~20 h; `new-plan.md`).
+
+**Next on mig5:** P3 Run B step 3 (confirmation, preset `runB_step3`, 116 splits, ~3.7 h): a 2nd run
+of each pair's 3% group + graph / GPipe picks + baselines. Steps 1 and 2 exported
+(`mig5_p3_runB_step1`, `_step2`); both finish checks ALL OK (136 x 9; 86/86). The step-3 list
+`mistral7b_step3_split_order.py` (from `runb_lists.py` step=3) is staged, not yet committed. After
+step 3: export `mig5_p3_runB_step3`, finish check, `runb_noise_check.py` (runbook in `TO-DO.md`).
 
 **Done 2026-11-26/27:** Run A scored as pre-registered: PASS at both pairs (+0.57% / +0.52%, tau
 0.87 / 0.73; `SCORING.md`). Probe v7.1 on mig5 under the main condition -> `probe_sets/mig5.json`,
@@ -25,14 +34,12 @@ step-3 gate Vicuna 36/36, Qwen 35/36 (`PROBES.md`). Boundary gap moved into
 `mig_pp/milp/graph_placement.py` (identical to the sandbox; `tests/test_frozen_picks.py`).
 **Mistral-7B frozen** (`SCORING.md`, "Pre-registered: Mistral-7B"): graph ILP picks (primary), GPipe
 ILP + even / GPC- / memory-proportional baselines, acceptance >= 7/9 in the 2% group, median regret
-<= 1%, worst <= 3%, seal note. **Uncommitted: the user commits after review.**
+<= 1%, worst <= 3%, seal note. Committed: 973402f.
 
-**Next on mig5:** step 1 ends ~Sat 11/28 7:40 am EST -> finish check (136 distinct `ok` per pair) ->
-step 2 (rules in `TO-DO.md`: one-layer moves + rank 2/3 swap around the 3% group, graph pick +-1,
-cap 25 per pair, plus the baselines missing from step 1) -> step 3 confirmation (3rd run for a pair if
-median diff > 0.5% or any split > 2%). After Sat 11/28 11:45 pm: rank 0 = 25 + rank 2/3 swaps (~25 h).
-**Then Qwen2.5-7B on mig5** (held-out main-condition run; not fully blind, its default-condition development check is scored; user 2026-11-27). Scripts for the finish check, noise
-check and step-2 list: not written yet (`TO-DO.md`). Data counted under the rule: `runs.md`.
+**After step 3 on mig5:** 3rd run for a pair only if median repeat diff > 0.5% or any split > 2%
+(`runB_step3_rerun`), then `vicuna_topup`, then `runB_post` (rank 0 = 25 + rank 2/3 swaps, ~25 h).
+**Then Qwen2.5-7B on mig5** (held-out main-condition run; not fully blind, its default-condition development check is scored; user 2026-11-27). Scripts and presets: committed
+(`runb_*.py`, `clock_study.sh` presets; `TO-DO.md`). Data counted under the rule: `runs.md`.
 
 **Run condition (hard rule, user, 2026-11-26):** every run is `performance` + GPU locked +
 `OMP_NUM_THREADS=1`; `schedutil`/default-thread runs only with the user's explicit OK after a written
@@ -52,19 +59,11 @@ one retry).
 - Run 17 analysed (blocks 1-5): `problems.md` "Run 17"; block-5 script
   `investigative_runs_results/scripts/run17_block5.py`.
 - S runs (SXM4): big models only (Vicuna-13B, Llama-2-13B, Qwen2.5-14B, Mistral-Small-24B); B128
-  skipped; all 14 pairs, 2-4 microbatch pairs first; S1 (Sun 11/29, 56 h) + S2 (Mon 12/14, 24 h) as
-  one budget; experiment deadline 12/17. Search: model-independent coarse grid over the
-  memory-feasible space + local refinement (multi-start within 3%, 12 one-layer moves) + confirmation
-  repeats + the frozen ILP pick (review of 11/26). Old SXM4 oracle_v2 data: timing only.
+  skipped; all 14 pairs. Search and leases superseded 2026-11-28 (see the top of NOW).
 
 **Open decisions (next chat):**
-1. S grid: option A (3-layer grid, Qwen 4-layer, ~137 GPU-h phase 1) vs B (3-layer everywhere, ~162),
-   plus the scaled PCIe-pattern split added per pair (user leaning to A + seeds; not confirmed).
-   Draft builder: `wip/s1_build_lists.py` (drops the rank2>=rank3 ordering rule; per-pair memory caps).
-2. Per-lane S1/S2 schedule with a hard refinement cutoff (not written yet).
-3. P3 after Run B: Qwen2.5-7B (decided), 10/10/10/5 support; Llama-2 deprioritised; P3 checks for
-   S (memory-edge configs, S1 script rehearsal, big-model download check).
-4. `schedutil` block in S1 yes/no; exact S1 lease end.
+1. S: Mistral-7B data for the pattern yes/no; stage-A size per lane, by time <= ~20 h (`new-plan.md`, "S runs").
+2. P3 after Run B: Qwen2.5-7B (decided), 10/10/10/5 support; Llama-2 deprioritised.
 
 **Work not in the repo's code yet (in `wip/`, see `wip/README.md`):** ILP kernel-boundary gap
 (sandbox: 8/9 pairs in the 2% group at full clock, (32,16) the miss = thread pool), probe v7.1,

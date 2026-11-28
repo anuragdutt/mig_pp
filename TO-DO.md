@@ -78,10 +78,12 @@ count splits, so run the finish check to ALL OK first.
 
 ## Before S1 (Sun 11/29 2:45 am EST)
 
-- **`layer_ops.py` KV-append fallback** (review 2026-11-27): a KV-head count the probe set has no fit
-  for (e.g. 16) ends in a bare `KeyError: 'kv_append_fixed_us'`; make it a clear error naming the
-  missing head count, with a test. The edit was blocked while the freeze was staged; frozen picks do
-  not depend on it (Mistral's 8 KV heads are covered). Matters for the S models on SXM4.
+- **Done 2026-11-28: `layer_ops.py` KV-append fallback** (review 2026-11-27): a KV-head count the
+  probe set has no fit for now stops with a `KeyError` naming the count and the counts it has
+  (test `test_missing_kv_head_count_names_it`). The S models (KV heads 40 / 40 / 8 / 8) are all in
+  the probe's `cat_kv_heads` [4, 8, 32, 40]; frozen picks unchanged (`tests/test_frozen_picks.py`).
+- Still to build: 4-GPU runner, stage-A list builder, probe config for the 4 big models, S1 runbook
+  (`new-plan.md`, "S runs").
 
 ## After Run B completes (mig5, user's call 2026-11-26)
 

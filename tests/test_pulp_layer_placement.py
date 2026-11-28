@@ -426,6 +426,21 @@ class ComposedFromPrimitives(unittest.TestCase):
         self.assertGreater(t_loaded["Cg0"][0], 1.09 * t_alone["Cg0"][0])
         self.assertEqual(t_loaded["Lc0"], t_alone["Lc0"])  # launches are CPU work: unchanged
 
+    def test_missing_kv_head_count_names_it(self):
+        """A KV-head count the probe set has no kv_append fit for stops with a message naming it
+        (it used to end in a bare KeyError: 'kv_append_fixed_us')."""
+        p = fake_primitives(1.0)
+        op = [("kv_append", dict(mb=4, kv=16, L=100, d=128, bytes=4 * 4 * 16 * 101 * 128))]
+        with self.assertRaises(KeyError) as e:
+            plp.layer_ops.layer_us(op, p)
+        self.assertIn("16 KV heads", str(e.exception))
+        self.assertIn("[4, 32]", str(e.exception))
+        self.assertGreater(plp.layer_ops.layer_us([("kv_append", dict(op[0][1], kv=32))], p)[0], 0)
+        # measured points without a fitted rate are still used, not rejected
+        pts = [dict(mb=mb, L=L, us=3.0) for mb in (1, 8) for L in (64, 512)]
+        p_pts = dict(p, gemm_decode_points=[], kv_append_points=pts)
+        self.assertAlmostEqual(plp.layer_ops.layer_us(op, p_pts)[0], 3.0)
+
     def test_gemms_are_weight_streaming(self):
         """With every primitive but the decode GEMM free, a decode layer is its weights over the GEMM
         rate: the same bytes as weight_bytes()."""
