@@ -259,3 +259,28 @@ First box run of v7.1, under the main condition: governor `performance`, GPU loc
 - **Step 3 gate** (`check_layers.py`): Vicuna-7B 36/36 within 5% (median -1.0% to -1.4% per slice);
   Qwen2.5-7B 35/36, the miss is 20GB decode mb32 ctx64 at -5.3%, the same point that misses on mig1
   and mig2. Mistral-7B has no validation layer yet (`TO-DO.md`).
+
+## Probe v7.2 (written 2026-11-28; standalone, not run yet)
+
+Question (`problems.md`, Mistral-7B (32,8)): the probes put CPU launch at 0.75-0.77 ms per decode layer
+(v6 / v7.1 `launch_us` x 40 kernels; v7's `launch_harness`), the pipeline runs at ~0.64-0.67 (Vicuna
+events runs 0.67; Mistral Run B's flush blocks imply ~0.64). Untested difference: queue depth. The
+probes launch while the GPU nearly keeps up (`layer_stack_dispatch_us` at mb 8) or right after a
+synchronize (`harness_launch_us`); in the pipeline the CPU is a microbatch or more ahead of a busy GPU.
+
+`mig_pp/milp/measure_launch_busy.py`: per model (Vicuna-7B, Mistral-7B config, random weights) and
+context (64, 320), 8 distinct layers, mb 8, timed as the harness calls them (`forward_through_layers`),
+three methods alternating per window (5 windows x 10 stacks):
+- `shallow`: synchronize, then the timed stack (v7.1's way);
+- `deep_sleep`: synchronize, a sleep kernel ~3x the launch time, then the timed stack (`deep_ok` = the
+  sleep was still running when the CPU finished);
+- `deep_real`: synchronize, the same stack once untimed, then the timed stack (real kernels ahead).
+
+Output `constants_launch_v72.json` (per method: us per layer and per kernel, CPU clock, `deep_ok`).
+Nothing the ILP reads changes; the v7.1 CPU / MIG probes (and S1's probes) are untouched. Reading: if
+`deep_*` is ~15% below `shallow` (~0.65 ms per layer), the launch term should be measured with a deep
+queue: a measured fix for a later, disclosed ILP version, after the blind tests on the frozen model.
+If not, the gap is elsewhere (open). Run: `INV_HOST=mig5 ./clock_study.sh --launch-probe` (main
+condition, first MIG slice, NUMA-pinned, ~10 min) -> `probes_v72_launch_mig5/`. Tests:
+`tests/test_launch_busy_probe.py` (CPU smoke on a tiny Llama), `tests/test_runb_presets.py` (dry run).
+

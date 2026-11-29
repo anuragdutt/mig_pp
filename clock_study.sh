@@ -84,6 +84,7 @@ STEP_TAG=""  # step names: <model>_<tag>_clock_blk..; "" for Run B step 1 (as th
 HOST="${INV_HOST:-$(hostname -s)}"
 PROBE_DIR="probes_v71_$HOST"  # --probes: output folder, relative to the repo root; never overwritten
 PROBE_LABEL="P3 probes"  # --probes: title of the phone notifications
+LAUNCH_DIR="probes_v72_launch_$HOST"  # --launch-probe: output folder (probe v7.2); never overwritten
 
 # Wall seconds per split, measured in runs 10-15; only for the time estimate.
 sec_per_split() {
@@ -95,15 +96,17 @@ sec_per_split() {
 
 DRY=0
 PROBES=0
+LAUNCH_PROBE=0  # --launch-probe: probe v7.2 only (launch with a shallow vs a deep GPU queue)
 PRESET=""
 for a in "$@"; do
     case "$a" in
         --dry-run) DRY=1 ;;
         --probes) PROBES=1 ;;
+        --launch-probe) PROBES=1; LAUNCH_PROBE=1 ;;
         runB_step1 | runB_step2 | runB_step3 | runB_step3_rerun | runB_post | vicuna_topup | qwen_step1)
             [ -z "$PRESET" ] || { echo "clock_study.sh: two presets ('$PRESET', '$a')" >&2; exit 2; }
             PRESET="$a" ;;
-        *) echo "clock_study.sh: unknown argument '$a' (--dry-run, --probes, or a preset:" \
+        *) echo "clock_study.sh: unknown argument '$a' (--dry-run, --probes, --launch-probe, or a preset:" \
                "runB_step1 runB_step2 runB_step3 runB_step3_rerun runB_post vicuna_topup qwen_step1)" >&2; exit 2 ;;
     esac
 done
@@ -524,6 +527,19 @@ run_probe() { # name script log limit gpu ("" = all) [taskset cpu list]
     fi
 }
 
+run_launch_probe() {  # probe v7.2: one script, on the first MIG slice, NUMA-pinned (as the CPU probe)
+    BLOCK=1
+    say "== probe v7.2, $HOST: launch with a shallow vs a deep GPU queue (first MIG slice, CPUs ${NUMA_LIST:-unpinned}); \
+max condition, OMP_NUM_THREADS ${THREADS:-unset (torch default)} -> $PROBE_DIR (~10 min)"
+    [ "$DRY" = 1 ] && return
+    set_condition max
+    PROBE_GPU=$(nvidia-smi -L | grep -o 'MIG-[^)]*' | head -1)
+    [ -n "$PROBE_GPU" ] || die "no MIG slice in nvidia-smi -L"
+    mkdir "$PROBE_DIR" || die "could not create $PROBE_DIR"
+    run_probe launch measure_launch_busy.py constants_launch_v72.log 1800 "$PROBE_GPU" "$NUMA_LIST"
+    say "condition at the end: governors $(governors); GPU (sm, max sm, temp, power) $(gpu_clocks)"
+}
+
 run_probes() {
     BLOCK=1
     say "== probes, $HOST: CPU probe (first MIG slice, CPUs ${NUMA_LIST:-unpinned}), then MIG probe; \
@@ -542,6 +558,7 @@ max condition, OMP_NUM_THREADS ${THREADS:-unset (torch default)} -> $PROBE_DIR (
 
 # --- main ---------------------------------------------------------------------------------------
 [ -z "$CLEARED" ] || say "cleared from the environment:$CLEARED"
+if [ "$LAUNCH_PROBE" = 1 ]; then PROBE_DIR="$LAUNCH_DIR"; fi
 if [ "$PROBES" = 1 ]; then
     TOTAL_RUNS=2
     # Checked before anything is touched: an existing folder is earlier probe data.
@@ -551,7 +568,7 @@ if [ "$PROBES" = 1 ]; then
         start_loggers
         notify "probes started: CPU + MIG, ~10 min; GPU locked at $SM_MAX MHz"
     fi
-    run_probes
+    if [ "$LAUNCH_PROBE" = 1 ]; then run_launch_probe; else run_probes; fi
     [ -z "$FAILED" ] || exit 1
     say "probes done"
     exit 0

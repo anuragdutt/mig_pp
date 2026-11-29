@@ -147,6 +147,14 @@ in tmux; nothing chained.
   weights: a check, not benchmark data. It comes after the freeze, so it can only report whether
   the frozen ILP composes Mistral's layer within 5%; it cannot change the picks.
 
+## Probe v7.2 on mig5 (after Qwen step 1, ~Sun 11/29 10:45 pm EST)
+
+- `git pull` only after Qwen step 1 has finished (bash reads `clock_study.sh` while it runs), then
+  `INV_HOST=mig5 ./clock_study.sh --launch-probe --dry-run`, then without `--dry-run` (~10 min, main
+  condition). Export `probes_v72_launch_mig5/` as its own tarball. Why: `problems.md`, Mistral-7B
+  (32,8); what it measures: `mig_pp/milp/PROBES.md`, "Probe v7.2". Diagnostic only, nothing frozen
+  changes.
+
 ## Box housekeeping
 
 - 2026-11-26 23:19 EST: `--probes --dry-run` on mig5 at commit 2f814f3 (before `--probes` existed)

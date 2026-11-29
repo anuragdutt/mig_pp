@@ -103,6 +103,13 @@ class Presets(unittest.TestCase):
         self.assertEqual(blocks(out), [(f"{b},{mb}", 101) for b, mb in PAIRS])
         self.assertIn("model qwen_7b", out)
 
+    def test_launch_probe_dry_run(self):
+        code, out = dry_run(["--launch-probe"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("probe v7.2", out)
+        self.assertIn("probes_v72_launch_mig5", out)
+        self.assertEqual(blocks(out), [])  # no benchmark blocks
+
     def test_unknown_and_two_presets(self):
         self.assertEqual(dry_run(["runB_step4"])[0], 2)
         self.assertEqual(dry_run(["runB_step2", "runB_post"])[0], 2)
