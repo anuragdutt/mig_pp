@@ -58,6 +58,19 @@ mig-s-1 has no CPU governor: the firmware manages the CPU clock (2445 MHz base, 
   pairs in the 2% group (`clock="fast"` 2/4).
 - Paper wording: every operator setting fixed (GPU clock, 1 thread, the `performance` governor
   where the OS has one); the SXM4 box's CPU P-states are firmware-managed and reported.
+- **Update, same day, still before any S data (user, 2026-11-29): ILP v2 may replace v1 as primary.**
+  v2 = v1 + launch measured with a deep GPU queue (probe v7.2, run at the handoff) + the clock mode
+  with mig-s-1's governor-response probe. Rule, checked at the handoff on earlier data only
+  (`wip/ilp_v2_validate.py`: Vicuna-7B run 17 schedutil + max, Mistral-7B Run B): v2 is primary if on
+  each set it puts at least as many pairs in the 2% group as v1, with a worst regret no higher than
+  v1's + 0.5 points, and is better (more in the group, or a lower median) on at least one; otherwise
+  v1. Also v1: probe v7.2 inconclusive (queue deep in < 90% of stacks), or an optimiser pick (exact
+  search, as the freeze) absent from a data set. Every version built is frozen (`s1_picks.py`; v1
+  only when the probe is inconclusive). We report each frozen version. Stage B measures any of its
+  picks missing from Stage A. GPIPE_V2 takes the launch change
+  only (the GPipe ILP has no clock mode). Mistral-7B stays v1's blind test (PASS); if v2 is primary,
+  Llama-7B and the S models are its blind tests and Qwen-7B its held-out main-condition test (its
+  default-condition development check is already scored).
 
 ## Development check: probe sets, nothing fitted (2026-11-16)
 

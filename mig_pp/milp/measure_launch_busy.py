@@ -115,6 +115,8 @@ def main(config=None):
         json="constants_launch_v72.json",
     )
     c = CONFIG
+    if os.environ.get("LAUNCH_MODELS"):  # "key=path,key=path" (s_study.sh probes: the S models' local configs)
+        c = dict(c, models=dict(kv.split("=", 1) for kv in os.environ["LAUNCH_MODELS"].split(",")))
     host = mc.host_info()
     print("host: " + ", ".join(f"{k} {v}" for k, v in host.items()))
     res = {}

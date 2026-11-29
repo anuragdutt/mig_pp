@@ -96,25 +96,27 @@ in tmux; nothing chained.
 6. `./s_study.sh stageA` (~14 h, lanes balanced). First lines: "condition: governors N performance", every GPU
    "locked" at its max. Then sleep.
 
-**Sunday ~6:00 pm handoff (one session, ~2 h).** Box alias: chameleon-tacc1 via etracker2.
+**Sunday ~6:55 pm EST handoff (one session, ~2 h).** Box alias: `a100` via etracker2. Every
+`s_study.sh` command starts with `S_NO_CPUFREQ_OK=1` (mig-s-1 has no cpufreq).
 
 1. Box: `./run_parallel.sh status` -> every lane done. Export stage A:
    `NAME=s1_stageA; cd ~/mig_pp; D=$(grep '^s1_stageA ' investigation_runs.txt | tail -1 | cut -d' ' -f2); tar czf ~/$NAME.tgz investigation_runs.txt s_study.log s_gpu.csv s_cpu.txt "$D" && ls -lh ~/$NAME.tgz`
-2. Box: `./s_study.sh probes` (~40 min: CPU + MIG probe per GPU, one GPU after the other), then
-   `tar czf ~/s1_probes.tgz probes_s1_gpu* && ls -lh ~/s1_probes.tgz`.
+2. Box: `git pull && git log --oneline -1` (only now: bash reads `s_study.sh` while stage A runs, so
+   never pull before it has ended), then `S_NO_CPUFREQ_OK=1 ./s_study.sh probes` (~1 h: v7.1 CPU + MIG probe per GPU, then probe v7.2
+   launch and the governor-response probe on GPU 0), then
+   `tar czf ~/s1_probes.tgz probes_s1_* && ls -lh ~/s1_probes.tgz`.
 3. Mac, for each NAME (s1_stageA, s1_probes):
-   `N=NAME; ssh etracker2 "scp chameleon-tacc1:/home/cc/$N.tgz ~/" && scp etracker2:"~/$N.tgz" ~/Desktop/AP/logs/ && cd ~/Desktop/AP/logs && mkdir -p $N && tar xzf $N.tgz -C $N`
-4. Mac: probe sets -> freeze the graph and GPipe picks for 4 models x 14 pairs into `s1_picks.py`
-   (GRAPH, GPIPE = {model: {pair: split}}), each pair from its lane's GPU probe set; pre-register in
-   SCORING.md before stage A's data is opened (the freeze script is still to write).
-5. Mac: `s1_finish_check.py` (counts only) -> ALL OK. Then `s1_lists.py` with CONFIG stage="B": it
-   refuses without `s1_picks.py`, works out the cap from the time left (start = now + 20 min, stop
-   Mon 2:00 pm EST, x1.05 on stage A's own job times), writes `s1_stageB_split_order.py`. Commit both.
-6. Box: `git pull`, `./s_study.sh stageB --dry-run`, then
-   `./s_study.sh stageB --stop-at '2026-11-30 14:00'` (picks and baselines run first in every lane;
-   the deadline only cuts refinement).
+   `N=NAME; ssh etracker2 "scp a100:/home/cc/$N.tgz ~/" && scp etracker2:"~/$N.tgz" ~/Desktop/AP/logs/ && cd ~/Desktop/AP/logs && mkdir -p $N && tar xzf $N.tgz -C $N`
+4. Mac (no stage-A data yet): `wip/ilp_v2_validate.py` on the measured launch ratio -> RULE line;
+   then `s1_freeze.py` with `primary` per that line -> `s1_picks.py` (v1 + v2 picks, ~10 min);
+   record the outcome in SCORING.md ("S1 clock mode").
+5. Mac: `s1_finish_check.py` (counts only) -> ALL OK. Then `s1_lists.py` with CONFIG stage="B"
+   (cap from the time left, stop Mon 2:00 pm EST) -> `s1_stageB_split_order.py`. Commit `s1_picks.py`,
+   the stage-B module and the probe sets (`mig_pp/milp/probe_sets/mig-s-1-gpu*.json`).
+6. Box: `git pull`, `S_NO_CPUFREQ_OK=1 ./s_study.sh stageB --dry-run`, then
+   `S_NO_CPUFREQ_OK=1 ./s_study.sh stageB --stop-at '2026-11-30 14:00'`.
 
-**Mon 11/30 2:00 pm:** export stage B; the lease ends 2:30 pm EST.
+**Mon 11/30 2:00 pm:** export stage B; the lease ends 2:45 pm EST (Chameleon: 19:45 UTC).
 
 ## After Run B completes (mig5, user's call 2026-11-26)
 

@@ -240,7 +240,7 @@ def stage_b(a_data, picks, lane_jobs_a, hours_free, margin, group_pct):
     for (model, pair), e in a_data.items():
         shape = memory_limits.REFERENCE_SHAPES[model]
         mm = memory_limits.MemoryModel(shape)
-        want = [picks["GRAPH"][model][pair], picks["GPIPE"][model][pair]] + baselines(shape["L"])
+        want = [t[model][pair] for t in picks.values()] + baselines(shape["L"])  # every frozen version's picks
         f = []
         for s in want:
             s = list(s)
@@ -299,16 +299,28 @@ def main_b(config):
         picks = importlib.import_module(c["picks_module"])
     except ImportError:
         raise SystemExit(f"NO LIST WRITTEN: {c['picks_module']} is missing (freeze the picks first)")
+    # the primary's tables are required, before any stage-A result is read; the v1 / v2 tables are optional
+    # (an inconclusive probe v7.2 freezes v1 only), but a version comes with both its tables or neither
+    missing = [n for n in ("GRAPH", "GPIPE") if not getattr(picks, n, None)]
+    missing += [f"{a} without {b}" for a, b in (("GRAPH_V1", "GPIPE_V1"), ("GPIPE_V1", "GRAPH_V1"),
+                                                ("GRAPH_V2", "GPIPE_V2"), ("GPIPE_V2", "GRAPH_V2"))
+                if hasattr(picks, a) and not hasattr(picks, b)]
+    if missing:
+        raise SystemExit(f"NO LIST WRITTEN: {c['picks_module']} lacks {', '.join(missing)} (freeze the picks first)")
     stage_a_mod = importlib.import_module(c["stage_a_module"])
     a_data = read_run(resolve_run(c["stage_a_run"]))
     want = {(m, tuple(p)) for lane in stage_a_mod.LANE_JOBS for m, p in lane}
     problems = [f"{m} {p}: no ok rows in stage A" for m, p in sorted(want) if not a_data.get((m, p), {}).get("splits")]
     problems += [f"{m} {p}: no wall time in stage A" for m, p in sorted(want) if not a_data.get((m, p), {}).get("sec")]
-    problems += [f"{m} {p}: no frozen pick" for m, p in sorted(want)
-                 if p not in picks.GRAPH.get(m, {}) or p not in picks.GPIPE.get(m, {})]
+    # every frozen version's picks (GRAPH / GPIPE = the primary; *_V1 / *_V2 when the freeze wrote both),
+    # so the version that is not primary is measured too
+    tables = {n: getattr(picks, n) for n in ("GRAPH", "GPIPE", "GRAPH_V1", "GPIPE_V1", "GRAPH_V2", "GPIPE_V2")
+              if hasattr(picks, n)}
+    problems += [f"{m} {p}: no frozen pick in {n}" for m, p in sorted(want) for n, t in tables.items()
+                 if p not in t.get(m, {})]
     for m, p in sorted(want):  # a pick outside the search space never reaches the GPU
         layers = memory_limits.REFERENCE_SHAPES[m]["L"]
-        for name, table in (("GRAPH", picks.GRAPH), ("GPIPE", picks.GPIPE)):
+        for name, table in tables.items():
             s = table.get(m, {}).get(p)
             if s is not None and (len(s) != 4 or sum(s) != layers or min(s) < 1):
                 problems.append(f"{m} {p}: {name} pick {list(s)} breaks the search space "
@@ -322,7 +334,7 @@ def main_b(config):
     hours_free = (deadline - start).total_seconds() / 3600
     if hours_free <= 0:
         raise SystemExit(f"NO LIST WRITTEN: start {start:%a %m/%d %H:%M} is after the deadline")
-    fixed, refine, cap, lane_h = stage_b({k: a_data[k] for k in want}, {"GRAPH": picks.GRAPH, "GPIPE": picks.GPIPE},
+    fixed, refine, cap, lane_h = stage_b({k: a_data[k] for k in want}, tables,
                                          stage_a_mod.LANE_JOBS, hours_free, c["margin_b"], c["group_pct"])
     print(f"stage B: start {start:%a %m/%d %I:%M %p} EST, stop {deadline:%a %m/%d %I:%M %p} EST -> {hours_free:.1f} h "
           f"per lane; cap {cap} refinement splits per pair (the same for every pair)")

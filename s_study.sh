@@ -5,7 +5,10 @@
 # picks the split module. One command per stage, started by hand in tmux; it never exports.
 #
 #   ./s_study.sh probes   probe v7.1 on each GPU in turn (CPU probe, then MIG probe on that GPU's
-#                         slices) -> probes_s1_gpu<N>/ (~10 min per GPU); no benchmark
+#                         slices) -> probes_s1_gpu<N>/ (~10 min per GPU); then on GPU 0's 3g slice
+#                         probe v7.2 (launch, shallow vs deep queue) -> probes_s1_launch/ and the
+#                         governor-response probe (probe_cpu_interactions.py) -> probes_s1_cpu/;
+#                         no benchmark
 #   ./s_study.sh smoke    one tiny config per lane (the front-loaded split, >= 1 layer per rank) + verdict
 #   ./s_study.sh stageA   S1 stage A: s1_stageA_split_order.py (~11-12 h per lane)
 #   ./s_study.sh stageB   S1 stage B: s1_stageB_split_order.py (written at the Sunday handoff)
@@ -188,6 +191,12 @@ if [ "$STAGE" = probes ]; then
         [ ! -e "probes_s1_gpu$g" ] || die "probes_s1_gpu$g exists (earlier probe data); move it away first"
         g=$((g + 1))
     done
+    for d in probes_s1_launch probes_s1_cpu; do
+        [ ! -e "$d" ] || die "$d exists (earlier probe data); move it away first"
+    done
+    LAUNCH_MODELS=$("$PYTHON" -c 'import runpy
+m = runpy.run_path("'"$CONFIG"'")["MODELS"]
+print(",".join(k + "=" + m[k]["path"] for k in ("vicuna_13b", "mistral_24b")))' 2>&1) || die "no model paths for v7.2: $LAUNCH_MODELS"
     UUIDS=$("$PYTHON" -c 'import runpy
 for g in runpy.run_path("'"$CONFIG"'")["GPUS"]: print(",".join(g["mig_uuids"]))' 2>&1) || die "no MIG UUIDs: $UUIDS"
 fi
@@ -324,7 +333,25 @@ if [ "$STAGE" = probes ]; then
         echo "s1_probes_gpu$g $dir" >> investigation_runs.txt
         g=$((g + 1))
     done
-    [ -z "$FAILED" ] || die "probes failed:$FAILED (logs in probes_s1_gpu*/)"
+    # one CPU-side pass, on GPU 0's 3g slice and NUMA CPUs: launch (v7.2), then the governor response
+    first=$(echo "$UUIDS" | head -1); slice0=${first%%,*}
+    cpus=$("$PYTHON" -c 'import parallel_plan as p; w = []; print(p._numa_cpus([0], w).get(0) or "")' 2>/dev/null)
+    pin=()
+    if [ -n "$cpus" ] && command -v taskset > /dev/null 2>&1; then pin=(taskset -c "$cpus"); fi
+    mkdir probes_s1_launch probes_s1_cpu || die "could not create the CPU probe folders"
+    say "probe v7.2 (launch, shallow vs deep queue) on $slice0, CPUs ${cpus:-unpinned}: $LAUNCH_MODELS -> probes_s1_launch"
+    ( cd probes_s1_launch && env CUDA_VISIBLE_DEVICES="$slice0" LAUNCH_MODELS="$LAUNCH_MODELS" ${pin[@]+"${pin[@]}"} \
+        "$PYTHON" ../mig_pp/milp/measure_launch_busy.py ) < /dev/null > probes_s1_launch/constants_launch_v72.log 2>&1 \
+        || FAILED="$FAILED launch_v72"
+    say "probe v7.2: $(grep -E 'us/layer' probes_s1_launch/constants_launch_v72.log | cut -c1-160 | tr '\n' ' ')"
+    echo "s1_probes_launch probes_s1_launch" >> investigation_runs.txt
+    say "governor-response probe (probe_cpu_interactions.py, ~12 min) on $slice0 -> probes_s1_cpu"
+    ( cd probes_s1_cpu && env CUDA_VISIBLE_DEVICES="$slice0" ${pin[@]+"${pin[@]}"} \
+        "$PYTHON" ../mig_pp/milp/probe_cpu_interactions.py ) < /dev/null > probes_s1_cpu/probe_cpu_interactions.log 2>&1 \
+        || FAILED="$FAILED cpu_interactions"
+    say "governor-response probe: $(tail -1 probes_s1_cpu/probe_cpu_interactions.log | cut -c1-120)"
+    echo "s1_probes_cpu probes_s1_cpu" >> investigation_runs.txt
+    [ -z "$FAILED" ] || die "probes failed:$FAILED (logs in probes_s1_*/)"
     RC=0
     say "probes done on $NGPU GPUs"
     exit 0

@@ -346,6 +346,44 @@ class StageB(unittest.TestCase):
         self.assertIn("the fixed jobs alone do not fit", str(e.exception))
         self.assertFalse((self.tmp / "s1_stageB_split_order.py").exists())
 
+    def test_both_versions_picks_are_fixed(self):
+        import s1_stageA_split_order as mod
+        graph = {m: {p: mod.ALL[m][p][0] for p in mod.ALL[m]} for m in mod.LANES}
+        gpipe = {m: {p: s1_lists.baselines(ml.REFERENCE_SHAPES[m]["L"])[2] for p in mod.ALL[m]} for m in mod.LANES}
+        v2 = {}  # a split stage A did not measure, that fits: only stage B can measure it
+        for m in mod.LANES:
+            mm = ml.MemoryModel(ml.REFERENCE_SHAPES[m])
+            for p in mod.ALL[m]:
+                seen = {tuple(x) for x in mod.ALL[m][p]}
+                for base in mod.ALL[m][p]:
+                    for i in range(4):
+                        for j in range(4):
+                            c = list(base)
+                            c[i] -= 1
+                            c[j] += 1
+                            if min(c) >= 1 and tuple(c) not in seen and not mm.oom_ranks(c, *p, s1_lists.SLICE_GB):
+                                v2.setdefault(m, {})[p] = c
+                    if p in v2.get(m, {}):
+                        break
+        (self.tmp / "picks_v.py").write_text(f"GRAPH = {graph!r}\nGPIPE = {gpipe!r}\nGRAPH_V1 = {graph!r}\n"
+                                             f"GPIPE_V1 = {gpipe!r}\nGRAPH_V2 = {v2!r}\nGPIPE_V2 = {gpipe!r}\n")
+        b, _ = self.build(12, "picks_v")
+        sys.modules.pop("picks_v", None)
+        for m in v2:
+            for pair, s in v2[m].items():
+                self.assertIn(s, b.PARTS["fixed"][m][pair], (m, pair))
+
+    def test_empty_or_partial_freeze_stops(self):
+        for name, body in (("picks_empty", ""), ("picks_nogpipe", "GRAPH = {'x': {}}\n"),
+                           ("picks_halfv2", "GRAPH = {'x': {}}\nGPIPE = {'x': {}}\nGRAPH_V2 = {}\n")):
+            (self.tmp / f"{name}.py").write_text(body)
+            with self.assertRaises(SystemExit) as e:
+                self.build(12, name)
+            self.assertIn("NO LIST WRITTEN", str(e.exception))
+            self.assertNotIn("stage A", str(e.exception))  # stopped before stage A's data was read
+            self.assertFalse((self.tmp / "s1_stageB_split_order.py").exists())
+            sys.modules.pop(name, None)
+
     def test_no_picks_no_list(self):
         with self.assertRaises(SystemExit) as e:
             self.build(18, picks="no_such_picks")
@@ -362,6 +400,81 @@ class StageB(unittest.TestCase):
                            capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("check: OK", p.stdout)
+
+
+
+MIG5_PROBES = os.path.expanduser("~/Desktop/AP/logs/mig5_probes_v71/probes_v71_mig5")
+MIG1_PROBES = os.path.expanduser("~/Desktop/AP/logs/mig1_probes_v6")
+try:
+    import pulp  # noqa: F401
+    HAVE_PULP = True
+except ImportError:
+    HAVE_PULP = False
+
+
+@unittest.skipUnless(HAVE_PULP and os.path.isdir(MIG5_PROBES) and os.path.isdir(MIG1_PROBES),
+                     "needs PuLP < 3 and the mig5 / mig1 probe exports on this Mac")
+class Freeze(unittest.TestCase):
+    """s1_freeze.py on a stand-in export: mig5's probe files with the slices relabelled 40/20/10 GB."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        for gpu in range(4):
+            d = self.tmp / f"probes_s1_gpu{gpu}"
+            d.mkdir()
+            shutil.copy(os.path.join(MIG5_PROBES, "constants_cpu.json"), d)
+            mig = json.load(open(os.path.join(MIG5_PROBES, "constants_mig.json")))
+            for sl in mig:
+                sl["gb"] = {20: 40, 10: 20, 5: 10}[sl["gb"]]
+            (d / "constants_mig.json").write_text(json.dumps(mig))
+        (self.tmp / "probes_s1_launch").mkdir()
+        self.launch(1.0)
+        (self.tmp / "probes_s1_cpu").mkdir()
+        shutil.copy(os.path.join(MIG1_PROBES, "probe_cpu_interactions.json"), self.tmp / "probes_s1_cpu")
+
+    def launch(self, deep_ok):
+        res = {f"m_ctx{c}": {"methods": {"shallow": {"us_per_layer": 760.0},
+                                         "deep_real": {"us_per_layer": 646.0, "deep_ok": deep_ok}}}
+               for c in (64, 320)}
+        (self.tmp / "probes_s1_launch" / "constants_launch_v72.json").write_text(json.dumps({"results": res}))
+
+    def tearDown(self):
+        sys.modules.pop("picks_freeze_t", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def freeze(self, primary):
+        import io, contextlib, importlib.util, s1_freeze
+        out = self.tmp / f"picks_{primary}.py"
+        with contextlib.redirect_stdout(io.StringIO()):
+            s1_freeze.main(dict(probes=str(self.tmp), stage_a_module="s1_stageA_split_order", primary=primary,
+                                launch_method="deep_real", write_sets=False, sets_dir=str(self.tmp), out=str(out),
+                                only_pairs=[(8, 4)]))
+        spec = importlib.util.spec_from_file_location("picks_freeze_t", out)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_v1_and_v2_picks(self):
+        p1 = self.freeze("v1")
+        self.assertEqual((p1.PRIMARY, p1.LAUNCH_RATIO), ("v1", 0.85))
+        self.assertEqual(p1.GRAPH, p1.GRAPH_V1)
+        self.assertEqual(set(p1.GRAPH), set(s1_lists.LANES))
+        for model, d in p1.GRAPH.items():
+            L = ml.REFERENCE_SHAPES[model]["L"]
+            for pair, s in list(d.items()) + list(p1.GPIPE[model].items()) + list(p1.GRAPH_V2[model].items()):
+                self.assertEqual((len(s), sum(s)), (4, L))
+                self.assertGreaterEqual(min(s), 1)
+        p2 = self.freeze("v2")
+        self.assertEqual(p2.GRAPH, p2.GRAPH_V2)
+        self.assertEqual(p2.GRAPH_V1, p1.GRAPH_V1)
+
+    def test_inconclusive_probe_builds_no_v2(self):
+        self.launch(0.5)  # queue deep in half the stacks: below the pre-registered 0.9
+        p1 = self.freeze("v1")
+        self.assertIsNone(p1.LAUNCH_RATIO)
+        self.assertFalse(hasattr(p1, "GRAPH_V2"))
+        with self.assertRaises(SystemExit):
+            self.freeze("v2")
 
 
 FAKE_SMI = r"""#!/bin/bash
@@ -526,9 +639,10 @@ class Study(unittest.TestCase):
     def probe_stubs(self):
         d = self.repo / "mig_pp" / "milp"
         d.mkdir(parents=True)
-        for name in ("measure_constants_cpu.py", "measure_constants_mig.py"):
+        for name in ("measure_constants_cpu.py", "measure_constants_mig.py", "measure_launch_busy.py",
+                     "probe_cpu_interactions.py"):
             (d / name).write_text("import json, os\nprint(json.dumps({k: os.environ.get(k) for k in "
-                                  "('CUDA_VISIBLE_DEVICES', 'MEASURE_MIG_GPU', 'OMP_NUM_THREADS')}))\nprint('wrote stub')\n")
+                                  "('CUDA_VISIBLE_DEVICES', 'MEASURE_MIG_GPU', 'OMP_NUM_THREADS', 'LAUNCH_MODELS')}))\nprint('wrote stub')\n")
 
     def test_probes_one_gpu_after_the_other(self):
         self.probe_stubs()
@@ -541,6 +655,12 @@ class Study(unittest.TestCase):
             self.assertEqual((mig["MEASURE_MIG_GPU"], cpu["OMP_NUM_THREADS"]), (str(g), "1"))
         self.assertEqual(self.governors(), {"schedutil"})
         self.assertIn("probes done on 4 GPUs", out)
+        launch = json.loads((self.repo / "probes_s1_launch" / "constants_launch_v72.log").read_text().splitlines()[0])
+        self.assertEqual(launch["CUDA_VISIBLE_DEVICES"], f"MIG-{uuid.UUID(int=1000)}")  # GPU 0's 3g slice
+        self.assertTrue((self.repo / "probes_s1_cpu" / "probe_cpu_interactions.log").exists())
+        manifest = (self.repo / "investigation_runs.txt").read_text()
+        self.assertIn("s1_probes_launch probes_s1_launch", manifest)
+        self.assertIn("s1_probes_cpu probes_s1_cpu", manifest)
         code, out = self.run_study("probes")  # never over earlier probe data
         self.assertEqual(code, 1, out)
         self.assertIn("probes_s1_gpu0 exists", out)
