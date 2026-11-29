@@ -249,6 +249,17 @@ class Tools(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("pair (8, 4): 0 splits without an earlier ok run, 1 without a step-3 ok run", out)
 
+    def test_noise_refuses_step3_prefix_as_earlier(self):
+        # review 2026-11-29: (copy of step 3, "mistral7b_s3_") as the earlier run compared step 3 with itself
+        import shutil
+        mod_dir = self.noise_inputs()
+        copy = os.path.join(self.d, "s3_copy")
+        shutil.copytree(os.path.join(self.d, "s3"), copy)
+        code, out = self.run_noise(mod_dir, os.path.join(self.d, "s3"), earlier=[(copy, "mistral7b_s3_")])
+        self.assertEqual(code, 1, out)
+        self.assertIn("NO VERDICT", out)
+        self.assertIn("is not mistral7b's step 1 or step 2", out)
+
     def test_noise_refuses_step3_copy_as_earlier(self):
         # review 2026-11-28: a copy of the step-3 export given as the earlier measurement
         import shutil
@@ -315,6 +326,206 @@ class Tools(unittest.TestCase):
         self.assertEqual(list(ns["ALL"]), [(32, 2)])  # only the flagged pair, with its step-3 set
         self.assertEqual(ns["ALL"][(32, 2)], [list(x) for x in dict(s3)[(32, 2)]])
         self.assertNotIn("[", out.split("3rd run (same")[0].replace("pair", ""))  # no split names in the table
+
+
+
+QWEN_V1 = {(8, 4): (21, 4, 2, 1), (16, 8): (21, 4, 2, 1), (32, 16): (21, 4, 2, 1), (8, 2): (16, 8, 3, 1),
+           (16, 4): (16, 8, 3, 1), (32, 8): (16, 8, 3, 1), (16, 2): (15, 8, 4, 1), (32, 4): (15, 8, 4, 1),
+           (32, 2): (14, 8, 4, 2)}  # made-up picks (any split that fits), not the real freeze
+QWEN_V2 = {p: (17, 8, 1, 2) for p in QWEN_V1}  # outside step 1 (r2 < r3): only step 2 measures it
+QWEN_GPIPE = {p: (17, 9, 1, 1) for p in QWEN_V1}
+
+
+def qwen_picks_source(v2=True, half=False):
+    t = lambda d: {p: list(s) for p, s in d.items()}
+    src = f"GRAPH = {t(QWEN_V1)!r}\nGPIPE = {t(QWEN_GPIPE)!r}\nGRAPH_V1 = {t(QWEN_V1)!r}\nGPIPE_V1 = {t(QWEN_GPIPE)!r}\n"
+    if v2:
+        src += f"GRAPH_V2 = {t(QWEN_V2)!r}\n" + ("" if half else f"GPIPE_V2 = {t(QWEN_GPIPE)!r}\n")
+    return src
+
+
+def qwen_fake_ms(split, pair):
+    a, b, c, d = split
+    return 30000 + pair[0] * 100 + 400 * abs(a - 17) + 300 * abs(b - 7) + 200 * abs(c - 3) + 150 * abs(d - 1) \
+        + a * 0.01 + b * 0.001
+
+
+class Qwen(unittest.TestCase):
+    """The same Run B rules with model qwen_7b: 28 layers, picks from qwen7b_picks.py (v1 and v2)."""
+
+    def setUp(self):
+        import qwen7b_40gb_split_order as q
+        self.q = q
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+        sys.path.insert(0, self.d)
+        self.mm = rl.memory_limits.MemoryModel(rl.memory_limits.REFERENCE_SHAPES["qwen_7b"])
+
+    def tearDown(self):
+        sys.path.remove(self.d)
+        sys.modules.pop("qwen7b_picks", None)
+        self.tmp.cleanup()
+
+    def picks(self, src):
+        sys.modules.pop("qwen7b_picks", None)
+        with open(os.path.join(self.d, "qwen7b_picks.py"), "w") as f:
+            f.write(src)
+
+    def step1(self, root):
+        make_export(root, [(p, {tuple(s): (qwen_fake_ms(s, p), "ok") for s in self.q.ALL[p]}) for p in rl.PAIRS],
+                    prefix="qwen7b_s1_clock_")
+
+    def cfg(self, step, out_dir, step2=None):
+        return dict(model="qwen_7b", step=step, step1=os.path.join(self.d, "s1"), step2=step2,
+                    step1_prefix="qwen7b_s1_", step2_prefix="qwen7b_s2_", group_pct=3.0, cap=25, out_dir=out_dir)
+
+    def test_no_freeze_no_list(self):
+        self.step1(os.path.join(self.d, "s1"))
+        for src in ("", "GRAPH = {}\n", qwen_picks_source(half=True)):  # missing, empty, half a version
+            self.picks(src) if src else None
+            code, out = run_quiet(rl.main, self.cfg(2, self.d))
+            self.assertEqual(code, 1, out)
+            self.assertIn("NO LIST WRITTEN", out)
+            self.assertFalse(os.path.exists(os.path.join(self.d, "qwen7b_step2_split_order.py")))
+
+    def test_step2_both_versions_and_28_layers(self):
+        self.picks(qwen_picks_source())
+        self.step1(os.path.join(self.d, "s1"))
+        code, out = run_quiet(rl.main, self.cfg(2, self.d))
+        self.assertIn("EXPECT_LAYERS=28", out)
+        sys.path.insert(0, self.d)
+        import importlib
+        mod = importlib.import_module("qwen7b_step2_split_order")
+        spec = rl.spec_for("qwen_7b")
+        for pair in rl.PAIRS:
+            got = [tuple(s) for s in mod.ALL[pair]]
+            measured = {tuple(s) for s in self.q.ALL[pair]}
+            self.assertFalse(set(got) & measured, pair)
+            self.assertTrue(all(sum(s) == 28 and min(s) >= 1 and rl.fits(self.mm, s, pair, 28) for s in got))
+            for s in rl.fixed_for(spec, pair):  # both versions' picks, GPipe, baselines: measured by step 2
+                if rl.fits(self.mm, s, pair, 28):
+                    self.assertTrue(s in measured or s in got, (pair, s))
+        sys.modules.pop("qwen7b_step2_split_order", None)
+        self.assertNotRegex(out, r"\d{4,}\.\d")  # no latency printed
+
+    def test_mistral_export_refused_for_qwen(self):
+        # review 2026-11-29: model="qwen_7b" with Mistral's export (default paths) wrote a Qwen list
+        self.picks(qwen_picks_source())
+        step1_export(os.path.join(self.d, "s1"))  # a 32-layer Mistral step 1
+        code, out = run_quiet(rl.main, self.cfg(2, self.d))
+        self.assertEqual(code, 1, out)
+        self.assertIn("does not start with qwen7b_s1_", out)
+        self.assertIn("do not sum to 28 layers", out)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "qwen7b_step2_split_order.py")))
+        # Mistral's prefix given for a Qwen export: refused too
+        make_export(os.path.join(self.d, "s1b"), [(p, {tuple(s): (qwen_fake_ms(s, p), "ok") for s in self.q.ALL[p]})
+                                                  for p in rl.PAIRS], prefix="mistral7b_clock_")
+        code, out = run_quiet(rl.main, dict(self.cfg(2, self.d), step1=os.path.join(self.d, "s1b"),
+                                            step1_prefix="mistral7b_clock_"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("is not qwen_7b's 'qwen7b_s1_'", out)
+
+    def test_noise_check_qwen_names_its_preset(self):
+        self.step1(os.path.join(self.d, "s1"))
+        sets = {p: [tuple(s) for s in self.q.ALL[p][:5]] for p in rl.PAIRS}
+        with open(os.path.join(self.d, "qwen7b_step3_split_order.py"), "w") as f:
+            f.write("ALL = " + repr({p: [list(s) for s in v] for p, v in sets.items()}) + "\n")
+        s3 = [(p, {s: (qwen_fake_ms(s, p) * (1.05 if p == (32, 2) else 1.001), "ok") for s in v}) for p, v in sets.items()]
+        make_export(os.path.join(self.d, "s3"), s3, prefix="qwen7b_s3_clock_")
+        try:
+            third, out = run_quiet(nc.main, dict(model="qwen_7b", earlier=[os.path.join(self.d, "s1")],
+                                                 step3=os.path.join(self.d, "s3"), median_limit=0.5, any_limit=2.0,
+                                                 out_dir=self.d))
+        finally:
+            sys.modules.pop("qwen7b_step3_split_order", None)
+        self.assertEqual(third, [(32, 2)], out)
+        self.assertIn("qwen7b_step3b_split_order.py: clock_study.sh preset qwen_step3_rerun", out)
+        self.assertNotIn("runB_step3_rerun", out)
+        # a Mistral step-1 export as Qwen's earlier run: no verdict
+        step1_export(os.path.join(self.d, "m1"))
+        try:
+            code, out = run_quiet(nc.main, dict(model="qwen_7b", earlier=[os.path.join(self.d, "m1")],
+                                                step3=os.path.join(self.d, "s3"), median_limit=0.5, any_limit=2.0,
+                                                out_dir=self.d))
+        finally:
+            sys.modules.pop("qwen7b_step3_split_order", None)
+        self.assertEqual(code, 1, out)
+        self.assertIn("NO VERDICT", out)
+
+    def test_step3_needs_every_pick_measured(self):
+        self.picks(qwen_picks_source())
+        self.step1(os.path.join(self.d, "s1"))
+        # step 2 export without the v2 pick: step 3 must refuse
+        runs = [(p, {s: (qwen_fake_ms(s, p), "ok") for s in rl.fixed_for(rl.spec_for("qwen_7b"), p)
+                     if s != QWEN_V2[p] and rl.fits(self.mm, s, p, 28)}) for p in rl.PAIRS]
+        make_export(os.path.join(self.d, "s2"), runs, prefix="qwen7b_s2_clock_")
+        code, out = run_quiet(rl.main, self.cfg(3, self.d, os.path.join(self.d, "s2")))
+        self.assertEqual(code, 1, out)
+        self.assertIn("frozen picks / baselines never measured", out)
+        self.assertIn(str(list(QWEN_V2[(8, 4)])), out)
+
+
+try:
+    import qwen7b_freeze as qf
+except ImportError:  # no PuLP here
+    qf = None
+
+
+@unittest.skipIf(qf is None, "PuLP not importable")
+class QwenFreeze(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def freeze(self, primary, deep_ok, ratio=0.85):
+        res = {f"m_ctx{c}": {"methods": {"shallow": {"us_per_layer": 100.0},
+                                         "deep_real": {"us_per_layer": 100.0 * ratio, "deep_ok": deep_ok}}} for c in (64, 320)}
+        with open(os.path.join(self.d, "launch.json"), "w") as f:
+            json.dump({"results": res}, f)
+        out = os.path.join(self.d, "qwen7b_picks_t.py")
+        code, text = run_quiet(qf.main, dict(launch_json=os.path.join(self.d, "launch.json"), launch_method="deep_real",
+                                             primary=primary, out=out))
+        ns = {}
+        if os.path.exists(out):
+            with open(out) as f:
+                exec(f.read(), ns)
+            os.remove(out)
+        return code, text, ns
+
+    def test_v1_v2_and_the_gate(self):
+        code, text, p = self.freeze("v1", 1.0)
+        self.assertEqual((p["PRIMARY"], p["LAUNCH_RATIO"]), ("v1", 0.85), text)
+        self.assertEqual(p["GRAPH"], p["GRAPH_V1"])
+        self.assertIn("GRAPH_V2", p)
+        # v1 = Mistral's frozen setup with model qwen_7b
+        self.assertEqual(qf.config_for("v1")["constants"]["launch_us"], qf.h.CONSTANTS["mig5"]["launch_us"])
+        self.assertEqual(qf.check({"GRAPH": p["GRAPH_V1"], "GPIPE": p["GPIPE_V1"]}), [])
+        _, _, p2 = self.freeze("v2", 1.0)
+        self.assertEqual(p2["GRAPH"], p2["GRAPH_V2"])
+        # inconclusive probe: no v2, and primary v2 writes nothing
+        _, text, p3 = self.freeze("v1", 0.5)
+        self.assertNotIn("GRAPH_V2", p3)
+        self.assertIsNone(p3["LAUNCH_RATIO"])
+        code, text, p4 = self.freeze("v2", 0.5)
+        self.assertEqual((code, p4), (1, {}), text)
+
+    def test_primary_typo_stops(self):
+        # review 2026-11-29: primary="V2" wrote PRIMARY = 'V2' with v1's picks in GRAPH / GPIPE
+        code, text, p = self.freeze("V2", 1.0)
+        self.assertEqual((code, p), (1, {}), text)
+        self.assertIn("primary must be 'v1' or 'v2'", text)
+
+    def test_missing_probe_export_stops(self):
+        # review 2026-11-29: a typo in launch_json must not give a quiet v1-only freeze
+        out = os.path.join(self.d, "qwen7b_picks_t.py")
+        code, text = run_quiet(qf.main, dict(launch_json=os.path.join(self.d, "typo.json"), launch_method="deep_real",
+                                             primary="v1", out=out))
+        self.assertEqual(code, 1, text)
+        self.assertIn("NO PICKS WRITTEN", text)
+        self.assertFalse(os.path.exists(out))
 
 
 if __name__ == "__main__":

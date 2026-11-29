@@ -138,5 +138,35 @@ class Lists(unittest.TestCase):
             self.assertTrue(mm.oom_ranks([8, 8, 8, 8], *pair, [20, 10, 5, 5]))
 
 
+
+QWEN_FAKE = {pair: [[16, 8, 3, 1], [17, 7, 3, 1], [15, 9, 3, 1]][: 1 + i % 3] for i, pair in enumerate(PAIRS)}
+
+
+class QwenPresets(unittest.TestCase):
+    def test_qwen_step2_and_step3(self):
+        for preset, module in (("qwen_step2", "qwen7b_step2_split_order"), ("qwen_step3", "qwen7b_step3_split_order")):
+            code, out = dry_run([preset], {module: QWEN_FAKE})
+            self.assertEqual(code, 0, out)
+            self.assertIn("model qwen_7b", out)
+            self.assertEqual(blocks(out), [(f"{b},{mb}", len(QWEN_FAKE[(b, mb)])) for b, mb in PAIRS])
+
+    def test_qwen_step2_wrong_layer_count_stops(self):
+        code, out = dry_run(["qwen_step2"], {"qwen7b_step2_split_order": FAKE})  # Mistral's 32-layer splits
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(blocks(out), [])
+
+    def test_qwen_rerun_only_flagged_pairs(self):
+        flagged = {(32, 2): QWEN_FAKE[(32, 2)]}
+        code, out = dry_run(["qwen_step3_rerun"], {"qwen7b_step3b_split_order": flagged})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(blocks(out), [("32,2", len(flagged[(32, 2)]))])
+
+    def test_qwen_without_module_stops(self):
+        for preset, module in (("qwen_step2", "qwen7b_step2_split_order"), ("qwen_step3_rerun", "qwen7b_step3b_split_order")):
+            code, out = dry_run([preset], raw={module: "raise ImportError('missing (test)')\n"})
+            self.assertNotEqual(code, 0, out)
+            self.assertEqual(blocks(out), [])
+
+
 if __name__ == "__main__":
     unittest.main()

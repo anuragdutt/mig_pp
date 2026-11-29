@@ -128,6 +128,8 @@ def main(config=None):
         only_pairs=None,  # tests: a subset of the pairs
     )
     c = CONFIG
+    if c["primary"] not in ("v1", "v2"):  # typed by hand: "V2" would label v1's picks as v2
+        raise SystemExit(f"NO PICKS WRITTEN: primary must be 'v1' or 'v2', not {c['primary']!r}")
     root = os.path.expanduser(c["probes"])
     mod = importlib.import_module(c["stage_a_module"])
     sets = []

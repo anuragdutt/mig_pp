@@ -73,6 +73,22 @@ count splits, so run the finish check to ALL OK first.
   main-condition run, not a fully blind test (its development check under default conditions is
   already scored in `SCORING.md`); say so in the paper. Split list: `qwen7b_40gb_split_order.py` (101 per pair, >= 1 layer on every rank; preset `qwen_step1`), probe-gated picks
   (the bias GEMM question: v7.1's 3-D GEMMs are in the mig5 probe set), frozen before its data.
+- **Qwen steps after step 1** (Mistral's Run B rules, model `qwen_7b`; tooling built 2026-11-29):
+  1. Probe v7.2 on mig5 (section below), export `probes_v72_launch_mig5/`.
+  2. Freeze, before step 1's data is opened: `PYTHONPATH=<pulplib> .venv/bin/python qwen7b_freeze.py`
+     (CONFIG: `launch_json`, `primary` = S1's v1/v2 decision) -> `qwen7b_picks.py` (v1 and, if the
+     probe is conclusive, v2; both versions' picks get measured). Commit it before step 2.
+  3. Step 2: `runb_lists.py` with `model="qwen_7b", step=2, step1=<Qwen step-1 export>` (prefixes
+     follow from the model; a Mistral export is refused) -> `qwen7b_step2_split_order.py`; box:
+     `./clock_study.sh qwen_step2 --dry-run`, then for real.
+  4. Step 3: `runb_lists.py` with `model="qwen_7b", step=3, step1=..., step2=<Qwen step-2 export>`;
+     box: `qwen_step3`.
+  5. Noise check: `runb_noise_check.py` with `model="qwen_7b"`, `earlier=[<Qwen step 1>, <Qwen step 2>]`,
+     `step3=<Qwen step-3 export>` (confirmation set `qwen7b_step3_split_order`, prefixes and output
+     `qwen7b_step3b_split_order.py` follow from the model); box, only if it flags pairs: `qwen_step3_rerun`.
+  Baselines: even [7,7,7,7] and GPC [12,8,4,4] do not fit at any pair (memory model): never run; in
+  the paper "predicted infeasible", not measured OOMs. Memory [14,7,4,3] is measured.
+  Finish check after every step: `runb_finish_check.py` with that step's module and prefix.
 
 - Rank 0 = 25 (12 splits per pair) and ranks 2 / 3 swapped (78 per pair): ~25 h.
 
@@ -154,8 +170,8 @@ in tmux; nothing chained.
 - `git pull` only after Qwen step 1 has finished (bash reads `clock_study.sh` while it runs), then
   `INV_HOST=mig5 ./clock_study.sh --launch-probe --dry-run`, then without `--dry-run` (~10 min, main
   condition). Export `probes_v72_launch_mig5/` as its own tarball. Why: `problems.md`, Mistral-7B
-  (32,8); what it measures: `mig_pp/milp/PROBES.md`, "Probe v7.2". Diagnostic only, nothing frozen
-  changes.
+  (32,8); what it measures: `mig_pp/milp/PROBES.md`, "Probe v7.2". Nothing frozen for Mistral
+  changes; it is the launch input of Qwen's v2 picks (`qwen7b_freeze.py`).
 
 ## Box housekeeping
 

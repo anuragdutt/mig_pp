@@ -468,6 +468,12 @@ class Freeze(unittest.TestCase):
         self.assertEqual(p2.GRAPH, p2.GRAPH_V2)
         self.assertEqual(p2.GRAPH_V1, p1.GRAPH_V1)
 
+    def test_primary_typo_stops(self):
+        with self.assertRaises(SystemExit) as e:
+            self.freeze("V2")
+        self.assertIn("primary must be 'v1' or 'v2'", str(e.exception))
+        self.assertFalse((self.tmp / "picks_V2.py").exists())
+
     def test_inconclusive_probe_builds_no_v2(self):
         self.launch(0.5)  # queue deep in half the stacks: below the pre-registered 0.9
         p1 = self.freeze("v1")

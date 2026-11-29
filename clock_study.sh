@@ -103,11 +103,13 @@ for a in "$@"; do
         --dry-run) DRY=1 ;;
         --probes) PROBES=1 ;;
         --launch-probe) PROBES=1; LAUNCH_PROBE=1 ;;
-        runB_step1 | runB_step2 | runB_step3 | runB_step3_rerun | runB_post | vicuna_topup | qwen_step1)
+        runB_step1 | runB_step2 | runB_step3 | runB_step3_rerun | runB_post | vicuna_topup | qwen_step1 \
+        | qwen_step2 | qwen_step3 | qwen_step3_rerun)
             [ -z "$PRESET" ] || { echo "clock_study.sh: two presets ('$PRESET', '$a')" >&2; exit 2; }
             PRESET="$a" ;;
         *) echo "clock_study.sh: unknown argument '$a' (--dry-run, --probes, --launch-probe, or a preset:" \
-               "runB_step1 runB_step2 runB_step3 runB_step3_rerun runB_post vicuna_topup qwen_step1)" >&2; exit 2 ;;
+               "runB_step1 runB_step2 runB_step3 runB_step3_rerun runB_post vicuna_topup qwen_step1 qwen_step2 qwen_step3" \
+               "qwen_step3_rerun)" >&2; exit 2 ;;
     esac
 done
 # Mistral-7B, main condition, 1 pass over SPLIT_MODULE.ALL unless set otherwise; "module" = the pairs
@@ -136,6 +138,17 @@ case "$PRESET" in
         # per pair, all 9 pairs, one run each; every rank >= 1 decoder layer (SCORING.md, "Search space")
         MODEL="qwen_7b"; SPLIT_MODULE="qwen7b_40gb_split_order"; EXPECT_SPLITS=101; EXPECT_LAYERS=28
         STEP_TAG="s1"; NOTIFY_LABEL="P3 Qwen step1" ;;
+    # Qwen2.5-7B steps 2-3 + 3rd run: Mistral's Run B rules (runb_lists.py / runb_noise_check.py with
+    # model qwen_7b), picks from qwen7b_picks.py (qwen7b_freeze.py)
+    qwen_step2)
+        MODEL="qwen_7b"; SPLIT_MODULE="qwen7b_step2_split_order"; EXPECT_SPLITS=""; EXPECT_LAYERS=28
+        STEP_TAG="s2"; NOTIFY_LABEL="P3 Qwen step2" ;;
+    qwen_step3)
+        MODEL="qwen_7b"; SPLIT_MODULE="qwen7b_step3_split_order"; EXPECT_SPLITS=""; EXPECT_LAYERS=28
+        STEP_TAG="s3"; NOTIFY_LABEL="P3 Qwen step3" ;;
+    qwen_step3_rerun)
+        MODEL="qwen_7b"; SPLIT_MODULE="qwen7b_step3b_split_order"; EXPECT_SPLITS=""; EXPECT_LAYERS=28
+        STEP_TAG="s3b"; VALIDATE="module"; NOTIFY_LABEL="P3 Qwen step3 rerun" ;;
 esac
 [ "$PROBES" = 0 ] || NOTIFY_LABEL="$PROBE_LABEL"
 PYTHON="${PYTHON:-python3}"

@@ -1,5 +1,5 @@
 """
-P3 Run B (Mistral-7B on mig5): the split lists for step 2 (refinement) and step 3 (confirmation),
+P3 Run B (Mistral-7B, then Qwen2.5-7B, on mig5): the split lists for step 2 (refinement) and step 3 (confirmation),
 built from measured data by the rules fixed in TO-DO.md on 2026-11-27, before any Run B data was
 opened. Writes a split-list module (ALL = {pair: [splits]}) for clock_study.sh (SPLIT_MODULE,
 VALIDATE_KIND="all") and prints, per pair, counts and the split lists only: never a latency.
@@ -7,12 +7,15 @@ VALIDATE_KIND="all") and prints, per pair, counts and the split lists only: neve
 Step 2, per pair, candidates not measured yet that fit in memory (each unique split once):
   (a) every one-layer move and the rank 2 <-> rank 3 swap of each split within 3% of the pair's best
       in step 1;
-  (b) every one-layer move of the frozen graph ILP pick (k = 1);
+  (b) every one-layer move of the frozen graph ILP pick (k = 1; for Qwen each frozen version's pick);
   (a) + (b) capped at 25, sorted by (fastest step-1 latency among the candidate's parents, then the
-  split as a tuple); then (c) the frozen baselines not measured yet, always.
+  split as a tuple); then (c) the frozen picks and baselines not measured yet, always.
 Step 3, per pair: every split within 3% of the best after steps 1-2 (median over its runs), plus the
 frozen graph pick, the GPipe pick and the rule baselines that were measured. The same set is the
 3rd-run set when runb_noise_check.py flags a pair.
+
+Models (MODELS): mistral_7b (picks frozen 2026-11-26, below) and qwen_7b (picks from qwen7b_picks.py,
+written by qwen7b_freeze.py before Qwen's step-1 data is opened). The rules are the same for both.
 
 Edit CONFIG in main(), then:  .venv/bin/python runb_lists.py
 """
@@ -22,6 +25,8 @@ import glob
 import json
 import os
 import statistics
+
+import importlib
 
 import memory_limits
 
@@ -37,6 +42,64 @@ GPIPE_PICK = {(8, 4): (20, 10, 1, 1), (16, 8): (20, 10, 1, 1), (32, 16): (20, 10
               (8, 2): (16, 9, 3, 4), (16, 4): (18, 10, 1, 3), (32, 8): (18, 10, 3, 1),
               (16, 2): (16, 9, 3, 4), (32, 4): (16, 9, 3, 4), (32, 2): (16, 9, 3, 4)}
 RULE_BASELINES = [(8, 8, 8, 8), (14, 9, 5, 4), (16, 8, 4, 4)]  # even, GPC 3:2:1:1, memory 4:2:1:1
+
+# per model: layers, file-name stem, rule baselines, where its frozen picks come from, the step-name
+# prefix of each step's export (clock_study.sh writes them; a wrong export is refused), the 3rd-run preset
+MODELS = {
+    "mistral_7b": dict(layers=32, stem="mistral7b", baselines=RULE_BASELINES, picks_module=None,
+                       prefix={1: "mistral7b_clock_", 2: "mistral7b_s2_", 3: "mistral7b_s3_"},
+                       rerun_preset="runB_step3_rerun"),
+    # The same rule (s1_lists.baselines(28)). The memory model rejects even [7,7,7,7] and GPC [12,8,4,4]
+    # at all 9 pairs (rank 3's 5GB slice beside the 152k-vocab head): they are never run; in the paper
+    # they are "predicted infeasible", not measured OOMs. Memory [14,7,4,3] fits at all 9.
+    "qwen_7b": dict(layers=28, stem="qwen7b", baselines=[(7, 7, 7, 7), (12, 8, 4, 4), (14, 7, 4, 3)],
+                    picks_module="qwen7b_picks", prefix={1: "qwen7b_s1_", 2: "qwen7b_s2_", 3: "qwen7b_s3_"},
+                    rerun_preset="qwen_step3_rerun"),
+}
+
+
+def layer_problems(data, layers, label):
+    """Measured splits whose layer total is not the model's: the export is another model's."""
+    bad = sorted({(pair, s) for pair, d in data.items() for s in d if sum(s) != layers})
+    return [f"{label}: {len(bad)} measured splits do not sum to {layers} layers (another model's export?), "
+            f"e.g. {bad[0][0]} {list(bad[0][1])}"] if bad else []
+
+
+def frozen(model):
+    """(graph picks, gpipe picks): [{pair: split}, ...] per frozen version (primary first), tuples.
+    Mistral: its one frozen version. Qwen: qwen7b_picks.py's GRAPH / GPIPE, plus GRAPH_V1 / GPIPE_V1 /
+    GRAPH_V2 / GPIPE_V2 when present (each version's picks get measured)."""
+    if MODELS[model]["picks_module"] is None:
+        return [GRAPH_PICK], [GPIPE_PICK]
+    try:
+        mod = importlib.import_module(MODELS[model]["picks_module"])
+    except ImportError:
+        raise SystemExit(f"NO LIST WRITTEN: {MODELS[model]['picks_module']}.py is missing (run the freeze first)")
+    if not getattr(mod, "GRAPH", None) or not getattr(mod, "GPIPE", None):
+        raise SystemExit(f"NO LIST WRITTEN: {MODELS[model]['picks_module']}.py lacks GRAPH or GPIPE")
+    graph, gpipe = [mod.GRAPH], [mod.GPIPE]
+    for v in ("V1", "V2"):
+        if hasattr(mod, "GRAPH_" + v) != hasattr(mod, "GPIPE_" + v):
+            raise SystemExit(f"NO LIST WRITTEN: {MODELS[model]['picks_module']}.py has only one of GRAPH_{v} / GPIPE_{v}")
+        if hasattr(mod, "GRAPH_" + v):
+            graph.append(getattr(mod, "GRAPH_" + v))
+            gpipe.append(getattr(mod, "GPIPE_" + v))
+    tup = lambda ts: [{tuple(p): tuple(x) for p, x in t.items()} for t in ts]
+    return tup(graph), tup(gpipe)
+
+
+def fixed_for(spec, pair):
+    """Every frozen pick (graph, then GPipe, each version) and the rule baselines, once each, in order."""
+    out = []
+    for s in [t[pair] for t in spec["graph"]] + [t[pair] for t in spec["gpipe"]] + list(spec["baselines"]):
+        if s not in out:
+            out.append(s)
+    return out
+
+
+def spec_for(model):
+    graph, gpipe = frozen(model)
+    return dict(MODELS[model], model=model, graph=graph, gpipe=gpipe)
 
 
 def last_run_block(export):
@@ -127,8 +190,8 @@ def swap_23(split):
     return (split[0], split[1], split[3], split[2])
 
 
-def fits(mm, split, pair):
-    return all(x >= 1 for x in split) and sum(split) == LAYERS and not mm.oom_ranks(list(split), *pair, SLICE_GB)
+def fits(mm, split, pair, layers=LAYERS):
+    return all(x >= 1 for x in split) and sum(split) == layers and not mm.oom_ranks(list(split), *pair, SLICE_GB)
 
 
 def group(med, pct):
@@ -137,29 +200,32 @@ def group(med, pct):
     return [s for s, v in med.items() if v <= best * (1 + pct / 100)]
 
 
-def step2_list(mm, measured, pair, pct, cap):
+def step2_list(mm, measured, pair, pct, cap, spec=None):
+    spec = spec or spec_for("mistral_7b")
     med = {s: statistics.median(v) for s, v in measured.items()}
     parents = {}  # candidate -> fastest parent latency
     for p in group(med, pct):
         for c in one_layer_moves(p) + [swap_23(p)]:
             parents[c] = min(parents.get(c, float("inf")), med[p])
-    pick = GRAPH_PICK[pair]
-    for c in one_layer_moves(pick):
-        parents[c] = min(parents.get(c, float("inf")), med.get(pick, float("inf")))
-    cands = sorted((v, c) for c, v in parents.items() if c not in med and fits(mm, c, pair))
+    for pick in dict.fromkeys(t[pair] for t in spec["graph"]):
+        for c in one_layer_moves(pick):
+            parents[c] = min(parents.get(c, float("inf")), med.get(pick, float("inf")))
+    cands = sorted((v, c) for c, v in parents.items() if c not in med and fits(mm, c, pair, spec["layers"]))
     chosen = [c for _, c in cands[:cap]]
-    baselines = [s for s in RULE_BASELINES + [GPIPE_PICK[pair]]
-                 if s not in med and s not in chosen and fits(mm, s, pair)]
+    baselines = [s for s in list(spec["baselines"]) + [t[pair] for t in spec["gpipe"]] + [t[pair] for t in spec["graph"]]
+                 if s not in med and s not in chosen and fits(mm, s, pair, spec["layers"])]
+    baselines = list(dict.fromkeys(baselines))
     for s in baselines:
         if s not in chosen:
             chosen.append(s)
     return chosen, len(cands), baselines
 
 
-def step3_list(mm, measured, pair, pct):
+def step3_list(mm, measured, pair, pct, spec=None):
+    spec = spec or spec_for("mistral_7b")
     med = {s: statistics.median(v) for s, v in measured.items()}
     out = sorted(group(med, pct))
-    for s in [GRAPH_PICK[pair], GPIPE_PICK[pair]] + RULE_BASELINES:
+    for s in fixed_for(spec, pair):
         if s in med and s not in out:
             out.append(s)
     return out
@@ -176,29 +242,37 @@ def write_module(path, lists, header):
 
 def main(config=None):
     CONFIG = config or dict(
+        model="mistral_7b",  # or "qwen_7b" (picks: qwen7b_picks.py); step-name prefixes follow from it (MODELS)
         step=2,  # 2: refinement list from step 1; 3: confirmation list from steps 1 + 2
-        step1="~/Desktop/AP/logs/mig5_p3_runB_step1",  # export of Run B step 1
-        step2="~/Desktop/AP/logs/mig5_p3_runB_step2",  # export of Run B step 2 (step 3 only)
-        step1_prefix="mistral7b_clock_",  # step names of each phase: the exports must be the right ones
-        step2_prefix="mistral7b_s2_",
+        step1="~/Desktop/AP/logs/mig5_p3_runB_step1",  # export of step 1 (Qwen: its own export folder)
+        step2="~/Desktop/AP/logs/mig5_p3_runB_step2",  # export of step 2 (step 3 only)
         group_pct=3.0,
         cap=25,
         out_dir=os.path.dirname(os.path.abspath(__file__)),
     )
     c = CONFIG
-    mm = memory_limits.MemoryModel(memory_limits.REFERENCE_SHAPES["mistral_7b"])
-    # No list from the wrong inputs: step 1 (and step 2) must be their own phase, one oracle per pair,
-    # different folders; for step 3 every frozen pick and every baseline that fits must be measured.
-    problems = manifest_problems(c["step1"], PAIRS, c["step1_prefix"])
+    model = c.get("model", "mistral_7b")
+    spec = spec_for(model)
+    mm = memory_limits.MemoryModel(memory_limits.REFERENCE_SHAPES[model])
+    # No list from the wrong inputs: step 1 (and step 2) must be the model's own phase (prefix from the
+    # model, never from CONFIG), one oracle per pair, different folders, every split the model's layer
+    # count; for step 3 every frozen pick and every baseline that fits must be measured.
+    pre = spec["prefix"]
+    problems = [f"CONFIG {k}={c[k]!r} is not {model}'s {pre[i]!r}" for i, k in ((1, "step1_prefix"), (2, "step2_prefix"))
+                if c.get(k) not in (None, pre[i])]
+    problems += manifest_problems(c["step1"], PAIRS, pre[1])
     if c["step"] == 3:
-        problems += manifest_problems(c["step2"], PAIRS, c["step2_prefix"])
+        problems += manifest_problems(c["step2"], PAIRS, pre[2])
         if os.path.realpath(os.path.expanduser(c["step1"])) == os.path.realpath(os.path.expanduser(c["step2"])):
             problems.append("step 1 and step 2 are the same export folder")
     data = load(c["step1"]) if c["step"] == 2 else merge(load(c["step1"]), load(c["step2"]))
+    problems += layer_problems(load(c["step1"]), spec["layers"], "step 1")
+    if c["step"] == 3:
+        problems += layer_problems(load(c["step2"]), spec["layers"], "step 2")
     problems += [f"pair {p}: no ok rows" for p in PAIRS if p not in data]
     if c["step"] == 3:
         for pair in PAIRS:
-            need = [s for s in [GRAPH_PICK[pair], GPIPE_PICK[pair]] + RULE_BASELINES if fits(mm, s, pair)]
+            need = [s for s in fixed_for(spec, pair) if fits(mm, s, pair, spec["layers"])]
             absent = [list(s) for s in need if s not in data.get(pair, {})]
             if absent:
                 problems.append(f"pair {pair}: frozen picks / baselines never measured: {absent}")
@@ -207,18 +281,18 @@ def main(config=None):
     lists = {}
     for pair in PAIRS:
         if c["step"] == 2:
-            lists[pair], n_cands, baselines = step2_list(mm, data[pair], pair, c["group_pct"], c["cap"])
+            lists[pair], n_cands, baselines = step2_list(mm, data[pair], pair, c["group_pct"], c["cap"], spec)
             print(f"{pair}: {len(lists[pair])} splits ({min(n_cands, c['cap'])} of {n_cands} refinement "
                   f"candidates, {len(baselines)} baselines): {[list(s) for s in lists[pair]]}")
         else:
-            lists[pair] = step3_list(mm, data[pair], pair, c["group_pct"])
+            lists[pair] = step3_list(mm, data[pair], pair, c["group_pct"], spec)
             print(f"{pair}: {len(lists[pair])} splits: {[list(s) for s in lists[pair]]}")
-    name = f"mistral7b_step{c['step']}_split_order"
+    name = f"{spec['stem']}_step{c['step']}_split_order"
     path = os.path.join(c["out_dir"], name + ".py")
     write_module(path, lists, f"Run B step {c['step']} split lists, written by runb_lists.py (rules: TO-DO.md).")
     total = sum(len(v) for v in lists.values())
     print(f"\nwrote {path}: {total} splits over {len(PAIRS)} pairs. clock_study.sh: SPLIT_MODULE=\"{name}\", "
-          f"VALIDATE_KIND=\"all\", EXPECT_SPLITS=\"\" (lists differ per pair), EXPECT_LAYERS=32")
+          f"VALIDATE_KIND=\"all\", EXPECT_SPLITS=\"\" (lists differ per pair), EXPECT_LAYERS={spec['layers']}")
 
 
 if __name__ == "__main__":
