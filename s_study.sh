@@ -22,6 +22,10 @@
 # back to what it was; RESTORE FAILED names any step that did not take, with the command to run by
 # hand. Exit 0 only if every job finished ok (smoke: the verdict passed).
 #
+# No cpufreq (mig-s-1, 2026-11-29): the firmware manages the CPU clock and no governor exists; it
+# stops unless started with S_NO_CPUFREQ_OK=1 (user's OK), then skips the governor step and logs the
+# clock from /proc/cpuinfo. GPU lock and OMP_NUM_THREADS=1 are unchanged.
+#
 # Runs on bash 3.2 (the Mac tests) and 5 (the box). Tests: S_SYS (fake /sys), PATH (fake
 # nvidia-smi, sudo), MIG_PARALLEL_* (run_parallel.sh's own test knobs), S_NOTIFY_TOPIC="" (no push).
 
@@ -62,7 +66,10 @@ LOG="s_study.log"
 LOCK="${S_STUDY_LOCK:-/tmp/s_study.lock}"  # one s_study.sh at a time, from before the hardware is touched to after it is restored
 OWN_LOCK=0
 TOUCHED=0 LOGGERS="" STOPPER="" STOP_REASON="" INTERRUPTED=0 RUN_STARTED=0 STEP_WRITTEN=0 RC=1 PREV_LATEST=""
-GOV_SAVE="" NGPU=0
+GOV_SAVE="" NGPU=0 GOV_TOUCHED=0
+CPUINFO="${S_CPUINFO:-/proc/cpuinfo}"  # tests point this at a fake file
+NO_CPUFREQ=0
+[ -e "$SYS/devices/system/cpu/cpu0/cpufreq" ] || NO_CPUFREQ=1
 SM_MAX=() PM_WAS=() LOCKED=()
 
 say() {
@@ -77,7 +84,11 @@ notify() { # one push to the phone; a failure is logged, never fatal
     curl -fsS --max-time 15 -H "Title: S1 $STAGE" -d "$1" "https://ntfy.sh/$NOTIFY_TOPIC" > /dev/null 2>&1 \
         || say "notification not sent (curl failed): $1"
 }
-governors() { cat "$SYS"/devices/system/cpu/cpu*/cpufreq/scaling_governor | sort | uniq -c | xargs; }
+governors() {
+    if [ "$NO_CPUFREQ" = 1 ]; then echo "none (no cpufreq: firmware-managed clock)"; return; fi
+    cat "$SYS"/devices/system/cpu/cpu*/cpufreq/scaling_governor | sort | uniq -c | xargs
+}
+cpu_mhz() { awk '/^cpu MHz/ { print int($4 / 100) * 100 }' "$CPUINFO" 2>/dev/null | sort -n | uniq -c | sort -rn | head -3 | xargs; }
 gq() { nvidia-smi -i "$1" --query-gpu="$2" --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
 gpu_line() { nvidia-smi -i "$1" --query-gpu=clocks.sm,clocks.max.sm,temperature.gpu,power.draw --format=csv,noheader 2>&1 | head -1; }
 
@@ -103,7 +114,7 @@ cleanup() {
     # shellcheck disable=SC2086  # pid lists
     [ -z "$LOGGERS$STOPPER" ] || kill $LOGGERS $STOPPER 2>/dev/null
     record_step
-    if [ "$TOUCHED" = 1 ]; then
+    if [ "$TOUCHED" = 1 ] && [ "$GOV_TOUCHED" = 1 ]; then
         n=$(sort -u "$GOV_SAVE" | awk '{print $2}' | sort -u | wc -l | tr -d ' ')
         if [ "$n" = 1 ]; then  # every CPU had the same governor: one write
             gov=$(head -1 "$GOV_SAVE" | awk '{print $2}')
@@ -114,6 +125,8 @@ cleanup() {
         while read -r f gov; do
             [ "$(cat "$f" 2>/dev/null)" = "$gov" ] || { problems="$problems governors not restored (as saved in $GOV_SAVE);"; break; }
         done < "$GOV_SAVE"
+    fi
+    if [ "$TOUCHED" = 1 ]; then
         g=0
         while [ "$g" -lt "$NGPU" ]; do
             if [ "${LOCKED[$g]:-0}" = 1 ]; then
@@ -178,6 +191,15 @@ if [ "$STAGE" = probes ]; then
     UUIDS=$("$PYTHON" -c 'import runpy
 for g in runpy.run_path("'"$CONFIG"'")["GPUS"]: print(",".join(g["mig_uuids"]))' 2>&1) || die "no MIG UUIDs: $UUIDS"
 fi
+if [ "$NO_CPUFREQ" = 1 ]; then
+    if [ "${S_NO_CPUFREQ_OK:-}" = 1 ]; then
+        say "no cpufreq on this box: CPU clock firmware-managed, no governor set (S_NO_CPUFREQ_OK=1); clock now: $(cpu_mhz) (count MHz)"
+    elif [ "$DRY" = 1 ]; then
+        say "NOTE: no cpufreq on this box; the real run needs S_NO_CPUFREQ_OK=1"
+    else
+        die "no cpufreq on this box (firmware-managed CPU clock, no governor can be set): start with S_NO_CPUFREQ_OK=1 to run without one"
+    fi
+fi
 if [ "$DRY" = 1 ]; then
     say "dry run: nothing touched"
     RC=0
@@ -212,13 +234,16 @@ say "CPU: driver $(cat "$SYS"/devices/system/cpu/cpu0/cpufreq/scaling_driver 2>/
 $(cat "$SYS"/devices/system/cpu/cpufreq/boost 2>/dev/null || echo n/a), governors $(governors)"
 
 # --- the condition ----------------------------------------------------------
-GOV_SAVE=$(mktemp "${TMPDIR:-/tmp}/s_study_governors.XXXXXX")
-for f in "$SYS"/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo "$f $(cat "$f")"; done > "$GOV_SAVE"
 TOUCHED=1
-echo performance | sudo -n tee "$SYS"/devices/system/cpu/cpu*/cpufreq/scaling_governor > /dev/null \
-    || die "could not set the governor to performance"
-bad=$(grep -L -x performance "$SYS"/devices/system/cpu/cpu*/cpufreq/scaling_governor | wc -l | tr -d ' ')
-[ "$bad" -eq 0 ] || die "$bad CPUs did not take the performance governor"
+if [ "$NO_CPUFREQ" = 0 ]; then
+    GOV_SAVE=$(mktemp "${TMPDIR:-/tmp}/s_study_governors.XXXXXX")
+    for f in "$SYS"/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo "$f $(cat "$f")"; done > "$GOV_SAVE"
+    GOV_TOUCHED=1
+    echo performance | sudo -n tee "$SYS"/devices/system/cpu/cpu*/cpufreq/scaling_governor > /dev/null \
+        || die "could not set the governor to performance"
+    bad=$(grep -L -x performance "$SYS"/devices/system/cpu/cpu*/cpufreq/scaling_governor | wc -l | tr -d ' ')
+    [ "$bad" -eq 0 ] || die "$bad CPUs did not take the performance governor"
+fi
 g=0
 while [ "$g" -lt "$NGPU" ]; do
     PM_WAS[$g]=$(gq "$g" persistence_mode)
@@ -262,7 +287,12 @@ LOGGERS="$!"
     line="epoch_s"; for c in $cpus; do line="$line cpu$c"; done; echo "$line"
     while :; do
         line=$(date +%s)
-        for c in $cpus; do f=NA; read -r f 2>/dev/null < "$SYS/devices/system/cpu/cpu$c/cpufreq/scaling_cur_freq"; line="$line $f"; done
+        if [ "$NO_CPUFREQ" = 1 ]; then  # kHz from /proc/cpuinfo, matched by processor ID to the header
+            line="$line$(awk -v list="$cpus" '/^processor/ { p = $3 } /^cpu MHz/ { f[p] = int($4 * 1000) }
+                END { n = split(list, a, " "); for (i = 1; i <= n; i++) printf " %s", ((a[i] in f) ? f[a[i]] : "NA") }' "$CPUINFO")"
+        else
+            for c in $cpus; do f=NA; read -r f 2>/dev/null < "$SYS/devices/system/cpu/cpu$c/cpufreq/scaling_cur_freq"; line="$line $f"; done
+        fi
         echo "$line"
         sleep 2
     done
@@ -271,7 +301,7 @@ LOGGERS="$LOGGERS $!"
 sleep 5
 tail -n +$((g0 + 1)) s_gpu.csv | grep -q -E '[0-9]{4}/' || die "GPU clock log is not writing"
 tail -n +$((c0 + 1)) s_cpu.txt | awk '$1 ~ /^[0-9]+$/ { for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+$/) ok = 1 } END { exit !ok }' \
-    || die "CPU frequency log is not writing (scaling_cur_freq unreadable)"
+    || die "CPU frequency log is not writing (scaling_cur_freq / $CPUINFO unreadable)"
 say "logging: every GPU every 1 s -> s_gpu.csv ($q); every CPU every 2 s -> s_cpu.txt"
 
 # --- probes: one GPU after the other, so no two probes share the CPUs ----------
@@ -316,8 +346,12 @@ say "starting: ./run_parallel.sh $RP_CMD -c $CONFIG (S_SPLIT_MODULE=$MODULE, S_S
 ./run_parallel.sh "$RP_CMD" -c "$CONFIG" < /dev/null
 RC=$?
 record_step
-bad=$(grep -L -x performance "$SYS"/devices/system/cpu/cpu*/cpufreq/scaling_governor | wc -l | tr -d ' ')
-[ "$bad" -eq 0 ] || say "WARNING: $bad CPUs left the performance governor during the run (see s_cpu.txt)"
+if [ "$NO_CPUFREQ" = 0 ]; then
+    bad=$(grep -L -x performance "$SYS"/devices/system/cpu/cpu*/cpufreq/scaling_governor | wc -l | tr -d ' ')
+    [ "$bad" -eq 0 ] || say "WARNING: $bad CPUs left the performance governor during the run (see s_cpu.txt)"
+else
+    say "CPU clock at the end: $(cpu_mhz) (count MHz; firmware-managed)"
+fi
 g=0
 while [ "$g" -lt "$NGPU" ]; do
     sm=$(gq "$g" clocks.sm)

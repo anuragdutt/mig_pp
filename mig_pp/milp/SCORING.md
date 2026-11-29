@@ -45,6 +45,20 @@ results as the ILP's accuracy.
   the last slice is a different optimization; for large-vocabulary models such as Qwen2.5 it may
   lower latency at small microbatch counts, which we leave to future work."
 
+## S1 clock mode (pre-registered 2026-11-29, before any S data is opened)
+
+mig-s-1 has no CPU governor: the firmware manages the CPU clock (2445 MHz base, ~3092 MHz when busy;
+`problems.md`, "SXM4 box mig-s-1"). Fixed before stage A starts:
+- **Primary: the frozen setup, `clock="fast"`**, as Mistral-7B passed with, with the S1 probe sets
+  (v7.1, per GPU). Run condition: GPU SM clock locked, `OMP_NUM_THREADS=1`, no governor (none exists;
+  `s_study.sh` with `S_NO_CPUFREQ_OK=1`), CPU clock logged in `s_cpu.txt`.
+- **Sensitivity (reported next to it, never chosen after scoring):** `clock="schedutil"` mode with
+  mig-s-1's own governor-response probe (`probe_cpu_interactions.py` part B, run at the handoff).
+  Basis for not making it primary: on Vicuna `schedutil` data the current clock mode put 1/4 problem
+  pairs in the 2% group (`clock="fast"` 2/4).
+- Paper wording: every operator setting fixed (GPU clock, 1 thread, the `performance` governor
+  where the OS has one); the SXM4 box's CPU P-states are firmware-managed and reported.
+
 ## Development check: probe sets, nothing fitted (2026-11-16)
 
 `graph_placement` with `hardware_constants.CONSTANTS["mig1"]` / `["mig2"]` (probe_sets/*.json from

@@ -545,6 +545,50 @@ class Study(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("probes_s1_gpu0 exists", out)
 
+    def no_cpufreq(self):
+        # mig-s-1: no cpufreq folders at all; the clock only in /proc/cpuinfo
+        for c in (0, 1):
+            shutil.rmtree(self.tmp / "sys" / "devices" / "system" / "cpu" / f"cpu{c}" / "cpufreq")
+            (self.tmp / "sys" / "devices" / "system" / "cpu" / f"cpu{c}").mkdir(exist_ok=True)
+        (self.tmp / "cpuinfo").write_text("".join(f"processor\t: {c}\ncpu MHz\t\t: 2445.000\n\n" for c in (0, 1)))
+        return {"S_CPUINFO": str(self.tmp / "cpuinfo")}
+
+    def test_no_cpufreq_stops_without_the_ok(self):
+        code, out = self.run_study("stageA", **self.no_cpufreq())
+        self.assertEqual(code, 1, out)
+        self.assertIn("start with S_NO_CPUFREQ_OK=1", out)
+        self.assertFalse((self.tmp / "smi_calls.txt").exists() and "-lgc" in (self.tmp / "smi_calls.txt").read_text())
+
+    def test_no_cpufreq_runs_with_the_ok(self):
+        code, out = self.run_study("stageA", S_NO_CPUFREQ_OK="1", **self.no_cpufreq())
+        self.assertEqual(code, 0, out)
+        self.assertIn("CPU clock firmware-managed", out)
+        for g in range(4):
+            self.assertIn(f"condition: GPU {g} locked", out)  # the GPU lock is unchanged
+        self.assertEqual(self.gpu_state(), {g: ["pm=Disabled", "locked=0"] for g in range(4)})
+        self.assertIn("2445000", (self.repo / "s_cpu.txt").read_text())
+        job_env = next((self.tmp / "runs").glob("2*/gpu0/01_*/job.env")).read_text()
+        self.assertIn("OMP_NUM_THREADS=1", job_env)  # 1 thread is unchanged
+        self.assertNotIn("RESTORE FAILED", out)
+
+    def test_no_cpufreq_log_matches_processor_ids(self):
+        # 12 CPUs, a distinct clock each, cpuinfo in numeric order while the header is in name order
+        # (cpu0 cpu1 cpu10 cpu11 cpu2 ...); CPU 7 is missing from cpuinfo -> NA
+        env = self.no_cpufreq()
+        cpu = self.tmp / "sys" / "devices" / "system" / "cpu"
+        for c in range(12):
+            (cpu / f"cpu{c}").mkdir(exist_ok=True)
+        (self.tmp / "cpuinfo").write_text("".join(f"processor\t: {c}\ncpu MHz\t\t: {2000 + c}.000\n\n"
+                                                  for c in range(12) if c != 7))
+        code, out = self.run_study("smoke", S_NO_CPUFREQ_OK="1", **env)
+        self.assertEqual(code, 0, out)
+        lines = (self.repo / "s_cpu.txt").read_text().splitlines()
+        head, row = lines[0].split(), lines[1].split()
+        self.assertEqual(len(head), len(row))
+        for name, val in zip(head[1:], row[1:]):
+            c = int(name[3:])
+            self.assertEqual(val, "NA" if c == 7 else str((2000 + c) * 1000), (name, val))
+
     def test_lock_refused_stops_and_restores(self):
         code, out = self.run_study("stageA", FAKE_LOCK="refuse")
         self.assertEqual(code, 1, out)

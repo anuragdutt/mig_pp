@@ -643,6 +643,34 @@ and (32,8) is the one pair outside the group: pick [20, 8, 3, 1] 55.00 s vs the 
   measured fix for a later, disclosed ILP version. Practical impact small (heuristics 8-51% off).
   Scripts: `wip/mistral7b_32_8_compute.py`, `_moves.py`, `_transport.py`, `_launch_sandbox.py`.
 
+## SXM4 box mig-s-1: no CPU governor, and the ILP's clock mode (2026-11-29)
+
+- **mig-s-1 exposes no cpufreq** (`setup.md`): `acpi-cpufreq` is built in but never binds, so no
+  governor exists, sudo or not. The firmware manages P-states: measured with `/proc/cpuinfo` while
+  loads ran, 100% busy cores 3092 MHz, a ~10% busy loop 2445 MHz, idle 2445 MHz (base). A lightly
+  loaded core can run launches ~21% slower; under `schedutil` on mig1/mig2 the factor was 2.25x.
+  oracle_v2's 80GB runs were on this same machine (user, 2026-11-29), so under the same behaviour.
+- **Does the current model's clock mode handle a load-dependent clock?** Scored on Vicuna-7B, run 17's
+  `schedutil` blocks 1 + 4 on mig3 (2 runs per split), the 4 pool-free problem pairs; model = repo's
+  `graph_placement`, probe set mig4 (v7 + gap, clock model from v3's governor probe), live gap, no
+  pool term. Validation only (scratchpad `sandbox/clock_mode_vicuna.py`):
+
+  | Pair | Best | `clock="schedutil"` | `clock="fast"` |
+  |---|---|---|---|
+  | (8,4) | [23, 7, 1, 1] | [28, 2, 1, 1] +2.12% | [27, 3, 1, 1] +0.97% |
+  | (16,8) | [22, 8, 1, 1] | [26, 4, 1, 1] +2.61% | [23, 6, 2, 1] +4.83% |
+  | (16,4) | [20, 9, 2, 1] | [19, 9, 3, 1] +2.04% | [19, 9, 3, 1] +2.04% |
+  | (8,2) | [19, 9, 3, 1] | [19, 9, 3, 1] 0.00% | 0.00% |
+  | In the 2% group | | 1/4, median 2.08%, worst 2.61%, tau +0.54..+0.75 | 2/4, median 1.50%, worst 4.83%, tau +0.49..+0.64 |
+
+  The clock mode improves the ranking and the worst case but not the picks; both miss at 2-4
+  microbatches, where the CPU matters and where the launch base is ~15% high (Mistral (32,8) above).
+  Caveats: 4 pairs, mig4 probes vs mig3 data, a clock model from mig1's probe.
+- **Decision (user, 2026-11-29):** S keeps the frozen `clock="fast"` as primary; probe B on mig-s-1 at
+  the handoff gives `clock="schedutil"` mode as a sensitivity result (`mig_pp/milp/SCORING.md`, "S1
+  clock mode"). If S misses at 2-4 microbatch pairs, the named causes are the launch base (probe
+  v7.2) and the firmware clock (probe B), neither fitted.
+
 ## Still open
 
 - **Why the probes measure CPU launch ~15% above the pipeline** (0.75-0.77 vs 0.64-0.67 ms per
