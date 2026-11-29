@@ -186,7 +186,8 @@ def resolve_run(pattern):
 
 def read_run(run_dir):
     """{(model, pair): {"splits": {split: [ms]}, "sec": wall s per config}} from a run directory's
-    job dirs (job.json, mig_benchmark_results.csv, started_at / finished_at)."""
+    job dirs (job.json, mig_benchmark_results.csv, started_at / finished_at). A CSV row whose batch /
+    microbatch is not its job's pair stops the read (several pairs share a split list)."""
     out = {}
     for jpath in sorted(glob.glob(os.path.join(os.path.expanduser(run_dir), "gpu*", "*", "job.json"))):
         d = os.path.dirname(jpath)
@@ -198,6 +199,9 @@ def read_run(run_dir):
             with open(os.path.join(d, "mig_benchmark_results.csv")) as f:
                 rows = list(csv.DictReader(f))
         e = out.setdefault(key, {"splits": {}, "sec": None})
+        bad = [r for r in rows if (int(r["batch_size"]), int(r["microbatch_size"])) != key[1]]
+        if bad:
+            raise SystemExit(f"NO LIST WRITTEN: {d}: {len(bad)} rows are not its job's pair {key[1]}")
         for r in rows:
             if r["status"] == "ok":
                 e["splits"].setdefault(tuple(json.loads(r["split"])), []).append(float(r["total_latency_ms"]))
@@ -243,13 +247,19 @@ def stage_b(a_data, picks, lane_jobs_a, hours_free, margin, group_pct):
             if tuple(s) not in e["splits"] and s not in f and not mm.oom_ranks(s, *pair, SLICE_GB):
                 f.append(s)
         fixed.setdefault(model, {})[pair] = f
-        cands.setdefault(model, {})[pair] = refinement(model, pair, e["splits"], group_pct)
+        # a split already on the fixed list is never measured twice: its slot goes to a new split
+        cands.setdefault(model, {})[pair] = [c for c in refinement(model, pair, e["splits"], group_pct) if c not in f]
         sec[(model, pair)] = e["sec"]
 
     def lane_hours(cap):
         return [margin * sum((len(fixed[m][tuple(p)]) + min(cap, len(cands[m][tuple(p)]))) * sec[(m, tuple(p))]
                              for m, p in lane) / 3600 for lane in lane_jobs_a]
 
+    need = lane_hours(0)
+    short = [f"GPU {g}: picks + baselines need ~{h:.1f} h, {hours_free:.1f} h left" for g, h in enumerate(need)
+             if h > hours_free]
+    if short:  # a deadline stop would cut a frozen pick or a baseline: no plan
+        raise SystemExit("NO LIST WRITTEN, the fixed jobs alone do not fit:\n  " + "\n  ".join(short))
     cap = 0
     top = max(len(v) for m in cands.values() for v in m.values())
     while cap < top and max(lane_hours(cap + 1)) <= hours_free:

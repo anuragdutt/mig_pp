@@ -186,7 +186,7 @@ class Config(unittest.TestCase):
         self.assertIn("want an A100-SXM4-80GB", p.stdout + p.stderr)
 
 
-def fake_stage_a_run(run_dir: Path, sec=120, drop=None, status=None):
+def fake_stage_a_run(run_dir: Path, sec=120, drop=None, status=None, relabel=None):
     """A stage-A run directory as run_parallel.sh leaves it, from the committed module: one job dir per
     LANE_JOBS entry, every split ok, latency = a made-up bowl around the centre (not real data)."""
     import s1_stageA_split_order as mod
@@ -207,7 +207,8 @@ def fake_stage_a_run(run_dir: Path, sec=120, drop=None, status=None):
                         continue
                     lat = 1000 + 10 * sum(abs(a - b) for a, b in zip(sp, c))
                     st = status if status and status[:3] == (model, pair, tuple(sp)) else None
-                    f.write(f'"{sp}",{pair[0]},{pair[1]},{lat},{st[3] if st else "ok"}\n')
+                    b, m_ = relabel[1] if relabel and relabel[0] == (model, pair) else pair
+                    f.write(f'"{sp}",{b},{m_},{lat},{st[3] if st else "ok"}\n')
 
 
 class FinishCheck(unittest.TestCase):
@@ -239,6 +240,23 @@ class FinishCheck(unittest.TestCase):
         n, out = self.check(status=("vicuna_13b", (8, 4), (25, 12, 2, 1), "oom"))
         self.assertEqual(n, 1, out)
         self.assertIn("not ok {'oom': 1}", out)
+
+
+class RowPair(unittest.TestCase):
+    """CSV rows that name another pair than their job are caught (several pairs share a split list)."""
+
+    def test_finish_check_and_reader(self):
+        import io, contextlib, s1_finish_check
+        with tempfile.TemporaryDirectory() as d:
+            fake_stage_a_run(Path(d) / "run", relabel=(("vicuna_13b", (8, 4)), (16, 8)))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                n = s1_finish_check.check(str(Path(d) / "run"), "s1_stageA_split_order")
+            self.assertGreaterEqual(n, 1)
+            self.assertIn("rows say another pair", out.getvalue())
+            with self.assertRaises(SystemExit) as e:
+                s1_lists.read_run(str(Path(d) / "run"))
+            self.assertIn("not its job's pair (8, 4)", str(e.exception))
 
 
 class StageB(unittest.TestCase):
@@ -315,6 +333,18 @@ class StageB(unittest.TestCase):
         self.assertIn("GRAPH pick [30, 10, 8, 0] breaks the search space", str(e.exception))
         self.assertFalse((self.tmp / "s1_stageB_split_order.py").exists())
         sys.modules.pop("picks_bad", None)
+
+    def test_refinement_never_repeats_a_fixed_split(self):
+        b, _ = self.build(18)
+        for m in b.LANES:
+            for p in b.PARTS["fixed"][m]:
+                self.assertFalse({tuple(s) for s in b.PARTS["fixed"][m][p]} & {tuple(s) for s in b.PARTS["refine"][m][p]}, (m, p))
+
+    def test_fixed_jobs_that_do_not_fit_stop(self):
+        with self.assertRaises(SystemExit) as e:
+            self.build(1)  # 1 h left: the picks and baselines alone need more on some lane
+        self.assertIn("the fixed jobs alone do not fit", str(e.exception))
+        self.assertFalse((self.tmp / "s1_stageB_split_order.py").exists())
 
     def test_no_picks_no_list(self):
         with self.assertRaises(SystemExit) as e:

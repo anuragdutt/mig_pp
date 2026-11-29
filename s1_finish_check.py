@@ -45,11 +45,13 @@ def check(run_dir, module_name):
             with open(os.path.join(d, "mig_benchmark_results.csv")) as f:
                 rows = list(csv.DictReader(f))
         splits = [tuple(json.loads(r["split"])) for r in rows]
+        wrong_pair = sum((int(r["batch_size"]), int(r["microbatch_size"])) != pair for r in rows)
         ok = {s for s, r in zip(splits, rows) if r["status"] == "ok"}
         bad = collections.Counter(r["status"] for r in rows if r["status"] != "ok")
         wanted = {tuple(s) for s in want}
         missing, extra = wanted - set(splits), set(splits) - wanted
-        good = bool(match) and state == "ok" and not missing and not extra and not bad and len(rows) == len(wanted)
+        good = (bool(match) and state == "ok" and not missing and not extra and not bad and not wrong_pair
+                and len(rows) == len(wanted))
         for k in match:
             seen[k] += 1
         problems += not good
@@ -57,6 +59,7 @@ def check(run_dir, module_name):
               f"ok {len(ok)} of {len(wanted)}" + ("" if match else ", NOT the module's list")
               + (f", missing {len(missing)}" if missing else "") + (f", unexpected {len(extra)}" if extra else "")
               + (f", not ok {dict(bad)}: {[list(s) for s in sorted(set(splits) - ok)]}" if bad else "")
+              + (f", {wrong_pair} rows say another pair" if wrong_pair else "")
               + ("  OK" if good else "  CHECK"))
     for k in expected:
         if seen[k] != 1:
