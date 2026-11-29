@@ -388,3 +388,85 @@ Primary model: the graph ILP above. Baselines, scored the same way (regret vs th
   then is no longer a blind test for the chosen model; the held-out main-condition Qwen2.5-7B run
   on mig5 would be its first unseen test, and that run is not fully blind either: Qwen's
   default-condition development check is already scored above).
+
+### Result (scored 2026-11-28, P3 Run B on mig5): PASS
+
+Data: `../logs/mig5_p3_runB_step1`, `_step2`, `_step3`, `_step3b` (step names `mistral7b_clock_`,
+`_s2_`, `_s3_`, `_s3b_`); finish checks ALL OK (136 x 9, 86, 116, 17 splits, every row `ok`); noise
+check: 8 pairs ok, (8,2) median repeat difference 0.52% (> 0.5%) -> its 17-split confirmation set
+ran a 3rd time, as the rule says. Measured = median over a split's runs (picks and bests: 2 runs,
+3 at (8,2)). Frozen model reproduced first (`tests/test_frozen_picks.py`, commit d536f06). Script:
+`wip/score_mistral7b_runB.py`.
+
+| Pair | Best measured | Frozen pick | Regret | Rank | Kendall tau (list) | Verdict |
+|---|---|---|---|---|---|---|
+| (8,4) | [23, 6, 2, 1], 35.12 s | [27, 3, 1, 1], 35.29 s | +0.48% | 2 / 142 | +0.86 | in group |
+| (16,8) | [23, 6, 2, 1], 36.28 s | [27, 3, 1, 1], 36.68 s | +1.10% | 5 / 142 | +0.81 | in group |
+| (32,16) | [23, 6, 2, 1], 38.81 s | [26, 4, 1, 1], 39.43 s | +1.61% | 8 / 142 | +0.84 | in group |
+| (8,2) | [20, 9, 2, 1], 51.53 s | [19, 9, 3, 1], 51.68 s | +0.30% | 3 / 149 | +0.77 | in group |
+| (16,4) | [20, 9, 2, 1], 52.08 s | [19, 9, 3, 1], 52.15 s | +0.14% | 2 / 145 | +0.77 | in group |
+| (32,8) | [20, 9, 2, 1], 53.60 s | [20, 8, 3, 1], 55.00 s | +2.62% | 9 / 146 | +0.78 | **miss** |
+| (16,2) | [17, 9, 4, 2], 79.84 s | [16, 9, 4, 3], 81.05 s | +1.51% | 4 / 147 | +0.90 | in group |
+| (32,4) | [17, 9, 4, 2], 81.41 s | [17, 9, 4, 2] | 0.00% | 1 / 146 | +0.93 | best |
+| (32,2) | [16, 9, 4, 3], 134.72 s | [16, 9, 4, 3] | 0.00% | 1 / 151 | +0.96 | best |
+
+**Acceptance: 8 / 9 picks in the 2% group (>= 7), median regret 0.48% (<= 1%), worst 2.62% (<= 3%):
+PASS on all three.** Median Kendall tau +0.84 (context).
+
+Baselines (context), regret vs the same best:
+
+| Baseline | Median | Worst | In 2% group |
+|---|---|---|---|
+| Even [8, 8, 8, 8] | +50.9% | +60.4% | 0 / 9 |
+| GPC 3:2:1:1 [14, 9, 5, 4] | +10.7% | +23.3% | 0 / 9 |
+| Memory 4:2:1:1 [16, 8, 4, 4] | +9.9% | +21.6% | 1 / 9 ((32,2) +0.23%) |
+| GPipe ILP (frozen picks) | +8.3% | +12.5% | 1 / 9 ((32,2) +1.79%) |
+
+- The graph ILP has the lower regret at all 9 pairs: it stays primary, and Mistral-7B is a clean
+  blind test for it (primary model rule above).
+- Predicted level 3-13% below measured (-12 to -13% at 2 microbatches, -3 to -6% at 4-16): not
+  scored (picks and ranking are).
+- The rank 0 = 25 / ranks 2-3 swapped pass (`runB_post`) has not run; if it finds a faster split,
+  regret against it is reported as a sensitivity result, separately.
+
+## Vicuna-7B re-scored with the frozen setup (2026-11-28; development model, not a blind test)
+
+The frozen setup Mistral-7B was scored with (graph ILP, probe set `probe_sets/mig5.json` v7.1,
+`gap_mode="live"`, no pool term, `clock="fast"`, exact search, seq_len 64, max_new_tokens 512,
+samples 8, min_last_rank_layers 1), model `vicuna_7b`, so both families sit in one table. Vicuna is
+the development model: this is a re-score, not a blind test. Data: only what counts under the main
+condition (`runs.md`): run 17's max blocks (mig3 = mig5's card; blocks 2 + 3 at (8,4) (16,8) (16,4)
+(8,2), block 5 at (32,8) (16,2) (32,4)), P3 Run A's two 1-thread passes ((32,16), (16,8)), P2's
+(32,2) at max (mig4, a different card) and the top-up (baselines, mig5, 2 passes). Measured =
+median over a split's runs, all sources pooled. Script: `wip/score_vicuna7b_frozen.py`.
+
+| Pair | Best measured | Frozen pick | Runs (pick) | Regret | Rank | Kendall tau (list) |
+|---|---|---|---|---|---|---|
+| (8,4) | [23, 6, 2, 1], 36.32 s | [27, 3, 1, 1] | 2 | +1.61% | 8 / 51 | +0.73 |
+| (16,8) | [22, 7, 2, 1], 40.04 s | [23, 6, 2, 1] | 4 | +0.27% | 2 / 49 | +0.71 |
+| (32,16) | [21, 8, 2, 1], 47.64 s | [23, 6, 2, 1] | 2 | +0.57% | 4 / 63 | +0.85 |
+| (8,2) | [19, 9, 3, 1], 50.99 s | the same | 2 | 0.00% | 1 / 40 | +0.76 |
+| (16,4) | [19, 9, 3, 1], 53.85 s | the same | 2 | 0.00% | 1 / 53 | +0.81 |
+| (32,8) | [19, 9, 3, 1], 59.79 s | the same | 1 | 0.00% | 1 / 37 | +0.83 |
+| (16,2) | [17, 9, 4, 2], 80.08 s | [16, 9, 4, 3] | 1 | +1.08% | 2 / 50 | +0.76 |
+| (32,4) | [17, 9, 4, 2], 85.26 s | the same | 1 | 0.00% | 1 / 48 | +0.85 |
+| (32,2) | [16, 9, 4, 3], 135.12 s | the same | 1 | 0.00% | 1 / 53 | +0.95 |
+
+**9 / 9 picks in the 2% group, median regret 0.00%, worst 1.61%** (Mistral's acceptance, for
+comparison only: >= 7 / 9, <= 1%, <= 3%). Median Kendall tau +0.81.
+
+| Baseline | Median | Worst | In 2% group |
+|---|---|---|---|
+| Even [8, 8, 8, 8] (fits at (8,4), (8,2), (16,2) only) | +49.1% | +51.0% | 0 / 3 |
+| GPC 3:2:1:1 [14, 9, 5, 4] | +9.4% | +21.4% | 0 / 9 |
+| Memory 4:2:1:1 [16, 8, 4, 4] | +8.7% | +19.6% | 1 / 9 ((32,2) +0.76%) |
+| GPipe ILP (same frozen inputs) | +4.9% | +10.1% | 2 / 9 ((32,16) +2.00%, (32,2) 0.00%) |
+
+- The graph ILP beats or ties every baseline at every pair.
+- Caveats: (32,8), (16,2), (32,4) and (32,2) rest on one run per split (run 17 block 5, P2), not the
+  >= 2 runs Mistral's near-best splits had; (32,2) is from another card (mig4); run 17 ran default
+  threads, which counts at those 8 pairs only through the pool-threshold argument (`runs.md`).
+
+**Both families, frozen setup, main condition:** 17 of 18 pairs in the 2% group; the one miss is
+Mistral-7B (32,8) at +2.62% (`problems.md`).
+

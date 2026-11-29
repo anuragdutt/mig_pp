@@ -24,11 +24,13 @@ runbook". Code: `s1_lists.py`, `s1_stageA_split_order.py`, `s1_config.py`, `s_st
 `tests/test_s1.py` (15 pass). Built and tested (27 pass): `s_study.sh probes`, `s1_finish_check.py`, stage B in `s1_lists.py`
 (cap from the time left). To build before Sunday ~6 pm: the S1 freeze script (`s1_picks.py`).
 
-**Next on mig5:** P3 Run B step 3 (confirmation, preset `runB_step3`, 116 splits, ~3.7 h): a 2nd run
-of each pair's 3% group + graph / GPipe picks + baselines. Steps 1 and 2 exported
-(`mig5_p3_runB_step1`, `_step2`); both finish checks ALL OK (136 x 9; 86/86). The step-3 list
-`mistral7b_step3_split_order.py` (from `runb_lists.py` step=3) is staged, not yet committed. After
-step 3: export `mig5_p3_runB_step3`, finish check, `runb_noise_check.py` (runbook in `TO-DO.md`).
+**mig5 now:** Qwen2.5-7B step 1 (`qwen_step1`, 101 x 9 pairs, ~27.6 h), started Sat 11/28 7:12 pm EST
+(00:12 UTC), ends ~Sun 10:45 pm EST. Then Qwen steps 2-3 (needs the Qwen freeze and the Run B tools
+generalised), Llama-2-7B on the staged method, `runB_post` last.
+**Mistral-7B scored 2026-11-28: PASS** (8/9 in the 2% group, median regret 0.48%, worst 2.62% at
+(32,8); `SCORING.md`). Run B steps 1-3 + the (8,2) 3rd run and the Vicuna top-up all exported, finish
+checks ALL OK. **Vicuna-7B re-scored with the same frozen setup:** 9/9 in the 2% group, median 0.00%, worst
+1.61% (development model, not blind). Both families: 17/18 pairs within 2%.
 
 **Done 2026-11-26/27:** Run A scored as pre-registered: PASS at both pairs (+0.57% / +0.52%, tau
 0.87 / 0.73; `SCORING.md`). Probe v7.1 on mig5 under the main condition -> `probe_sets/mig5.json`,
