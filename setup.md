@@ -81,20 +81,31 @@ P3 lease (Thu 11/26 9:15 am - Thu 12/3). Called **mig5** (user, 2026-11-26). `nv
   runs are labelled by session; comparisons with run 17 (mig3) are same-card.
 - **Running scripts:** `INV_HOST=mig5` (needs its `GPUS_40GB["mig5"]` entry; `clock_study.sh` checks it).
 
-### S1 / S2: the SXM4 box (4 x A100-SXM4-80GB, one machine)
+### mig-s-1: the S1 box (4 x A100-SXM4-80GB, from 2026-11-29)
 
-Leases (user, 2026-11-28; EST, exact):
+Called **mig-s-1** (user, 2026-11-29). Reached as `ssh a100` from etracker2 (user `cc`, `/home/cc`).
+Box clock is UTC. Chameleon lease `7fff7934-ed0b-43ef-a79f-6fc8405b9413` (UTC): 2026-11-29T07:50 ->
+2026-11-30T19:45, i.e. **Sun 11/29 2:50 am -> Mon 11/30 2:45 pm EST** (exact; the calendar said
+2:45 am - 2:30 pm). Runs stop by Mon 11/30 2:00 pm EST (`--stop-at '2026-11-30 14:00'`).
 
-| Lease | Start | End | Length |
-|---|---|---|---|
-| S1 | Sun 11/29 2:45 am | Mon 11/30 2:30 pm | 35 h 45 min |
-| S2 | Mon 12/14 2:55 pm | Tue 12/15 2:30 pm | 23 h 35 min |
+First look, Sun 11/29 08:32 UTC:
 
-- MIG 40/20/10/10 on each of the 4 GPUs; one model per GPU (plan: `new-plan.md`, "S runs").
-- Hostname, GPU UUIDs, driver, CPU / NUMA, the etracker2 alias: record at the start of S1, as for
-  mig5. S2 may be a different machine: compare GPU UUIDs before reusing S1's probe set.
-- Export before the end: buffer = copy + one retry (~30 min), so S1 runs stop by Mon 11/30 2:00 pm EST
-  and S2 runs by Tue 12/15 2:00 pm EST.
+| Item | Value |
+|---|---|
+| Hostname | `mig` (again) |
+| GPUs | 4 x NVIDIA A100-SXM4-80GB, 500 W cap, max SM 1410 MHz, Bus-Id 01 / 41 / 81 / C1:00.0 |
+| GPU UUIDs | 0 `GPU-0e5e4e47-9ac7-594c-1db8-f90103b256cd`, 1 `GPU-c3a832ea-443a-c78a-eb72-e2be2520b5e5`, 2 `GPU-7d4392e5-96fd-7c8d-5dd4-113663cc7278`, 3 `GPU-fe44d319-939f-d747-de55-6802405cad8d` |
+| Driver / CUDA | 560.35.05 / 12.6 (torch must be the cu126 build) |
+| At first look | MIG **Disabled** on all 4, persistence off, no processes |
+| CPU | 2 x AMD EPYC 7763 (256 CPUs), **8 NUMA nodes**, 501 GB RAM, 1.6 TB free on / |
+| cpufreq | **none**: `/sys/devices/system/cpu/cpu0/cpufreq/` does not exist (no driver, no governor) |
+| Software | `sudo -n` works; python 3.10.12 without torch; no `~/mig_pp`, no `~/models`, no HF token; pgrep, taskset, tmux, curl present |
+| MIG 40/20/10/10, created Sun 11/29 (`sudo nvidia-smi mig -i $g -cgi 9,14,19,19 -C` per GPU, after a reboot to apply MIG mode) | GPU 0: 3g.40gb `MIG-0cfc69bb-d780-5095-9656-be2b83fb379d`, 2g.20gb `MIG-f6677aed-01af-56f3-83f3-91e511d24e6c`, 1g.10gb `MIG-4035a060-869a-58e6-9794-21dcff020348` / `MIG-b2e8e895-ae5f-5e49-863d-35b4ad3bc0d5`; GPU 1: `MIG-3300dd9c-59a5-5978-866a-9a4b62713e56`, `MIG-0c88400e-21c0-5b39-a698-dd1230d974b7`, `MIG-18295ce0-0f18-520b-9ae0-1ff8980abd2c` / `MIG-b42afb91-2f72-526f-b908-b4f956ecc0e8`; GPU 2: `MIG-a1190fb5-b8a0-57aa-9ad0-58dd183cae3b`, `MIG-4b6fbb23-1c51-5293-b9b4-fd4964e7cded`, `MIG-b9edd97b-d54e-56da-b43a-e252908cd96f` / `MIG-8daa456f-0b2e-5d62-9608-c3d51797a857`; GPU 3: `MIG-13c176dc-1fb4-5e69-af95-14744f1a6dc1`, `MIG-c325e781-a6cc-5d8e-bf85-074ad7ede982`, `MIG-b22269c6-b770-5ecd-86a5-25c3901391ac` / `MIG-7da53c6b-6132-5d50-a1e3-f2c991b4ffd0` |
+
+- `s1_config.py` reads these UUIDs from `nvidia-smi -L` at every plan (and checks SXM4 + the four
+  profiles), so nothing is pasted into code; this table is the record.
+- S2 may be a different machine: compare GPU UUIDs before reusing S1's probe sets.
+- MIG 40/20/10/10 on each GPU; lanes and lists: `new-plan.md`, "S runs".
 
 Results on the Mac live in `~/Desktop/AP/logs/<box>_run<N>/`.
 
