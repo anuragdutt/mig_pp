@@ -71,6 +71,29 @@ mig-s-1 has no CPU governor: the firmware manages the CPU clock (2445 MHz base, 
   only (the GPipe ILP has no clock mode). Mistral-7B stays v1's blind test (PASS); if v2 is primary,
   Llama-7B and the S models are its blind tests and Qwen-7B its held-out main-condition test (its
   default-condition development check is already scored).
+- **Outcome at the handoff (2026-11-29, before stage A's data was opened): v1 is primary, the only
+  version frozen; probe v7.2 inconclusive.** Probe export `s1_probes/probes_s1_launch/
+  constants_launch_v72.json` (+ `constants_launch_v72.log`; sha256 prefix `21503e4ddc626ea4`), run by
+  `s_study.sh probes` on GPU 0's 3g.40gb slice, pinned to its NUMA CPUs. The probe completed; its
+  `deep_real` method kept the queue deep in **0% of stacks in all four cases** (vicuna_13b and
+  mistral_24b, ctx 64 and 320), below the pre-registered 90%: on this slice the GPU drains real
+  layers faster than the CPU launches them, so the deep-queue launch time it was built to measure
+  never occurred. `wip/ilp_v2_validate.py` printed "inconclusive probe: v1 stays primary";
+  `s1_freeze.py` (primary "v1") wrote `s1_picks.py` at 18:59 EST without v2 tables.
+  `s1_picks.py` records `SOURCES['launch'] = None` and `LAUNCH_RATIO = None`: that means "not
+  used, inconclusive", not "missing"; the probe file is the one named here.
+  | case | shallow us/layer | deep_sleep (deep 100%) | deep_real (deep 0%) |
+  |---|---|---|---|
+  | vicuna_13b ctx 64 | 875.6 | -0.0% | -0.6% |
+  | vicuna_13b ctx 320 | 880.9 | -0.1% | -0.5% |
+  | mistral_24b ctx 64 | 918.9 | -0.1% | -0.6% |
+  | mistral_24b ctx 320 | 916.8 | -0.1% | -0.8% |
+  Context, not part of the rule: `deep_sleep` (a valid deep queue) shows no launch change on this
+  box, so the launch correction v2 carries (~15% on mig5) does not apply here; the governor-response
+  probe (`probes_s1_cpu/probe_cpu_interactions.json`) gives relative CPU speed 0.95-1.04 at every
+  busy share (`CLOCK_MODEL = (1.0, ...)` in `s1_picks.py`), so the `clock="schedutil"` sensitivity
+  above coincides with `clock="fast"` on mig-s-1. v1's launch input is the v7.1 CPU probe per GPU
+  (`launch_us` 21.42-21.58 us on GPUs 0-3).
 
 ## Development check: probe sets, nothing fitted (2026-11-16)
 
