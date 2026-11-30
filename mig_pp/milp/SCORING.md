@@ -520,3 +520,33 @@ comparison only: >= 7 / 9, <= 1%, <= 3%). Median Kendall tau +0.81.
 **Both families, frozen setup, main condition:** 17 of 18 pairs in the 2% group; the one miss is
 Mistral-7B (32,8) at +2.62% (`problems.md`).
 
+
+## Pre-registered: Qwen2.5-7B, held-out main-condition test (written 2026-11-29, before any Qwen step-1 data is opened)
+
+Not fully blind: Qwen2.5-7B's default-condition development check (PCIe run 3, head-only splits) is
+already scored above; say so in the paper. Data to score against: P3 Qwen on mig5, steps 1-3
+(`qwen7b_s1_` from Sat 11/28 7:12 pm EST, then `qwen7b_s2_`, `qwen7b_s3_`, and `qwen7b_s3b_` if the
+noise check flags pairs), main condition (`performance` + GPU locked at 1410 MHz +
+`OMP_NUM_THREADS=1`), 20/10/5/5, the same 9 pairs as Mistral-7B. Nothing of step 1 has been read; it
+is still running at the time of writing.
+
+Model (frozen): the Mistral-7B setup with model `qwen_7b` (28 layers): `graph_placement.py`, probe set
+mig5 (`hardware_constants.CONSTANTS["mig5"]`, probe v7.1), `gap_mode="live"`, no pool term,
+`clock="fast"`, exact search, seq_len 64, max_new_tokens 512, samples 8, min_last_rank_layers 1.
+**Primary: v1** (S1's decision, the same version for every model). v2 (launch_us x mig5's probe v7.2
+deep_real / shallow ratio, no clock mode) is frozen beside it only if that probe keeps the queue deep
+in >= 90% of stacks. Picks: `qwen7b_picks.py`, written by `qwen7b_freeze.py` after this section and
+before step 1's data is opened; its GRAPH / GPIPE tables are the scored picks.
+
+**Acceptance (user, 2026-11-29: the same as Mistral-7B):** the test passes when all three hold: **at
+least 7 of 9 picks in the 2% group**, **median regret <= 1%**, **worst regret <= 3%**. Per pair:
+pass = pick within 2% of the best measured split (median of its runs). Kendall tau, the GPipe ILP
+pick's and the baselines' regret, and v2 (if frozen) are reported as context, with no threshold.
+
+**What is scored:** steps 1-3 (+ the 3rd run where flagged), by the Run B rules (`runb_lists.py`,
+`runb_noise_check.py`, model `qwen_7b`). Measured value = median over a split's runs.
+
+**Baselines (rule, 28 layers):** memory-proportional [14, 7, 4, 3] fits at all 9 pairs and is
+measured. Even [7, 7, 7, 7] and GPC-proportional [12, 8, 4, 4] do not fit at any pair (memory model:
+rank 3's 5GB slice beside the 152k-vocab head); they are never run and are reported as "predicted
+infeasible", not as measured OOMs.
