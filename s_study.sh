@@ -45,13 +45,13 @@ THREADS=1
 STAGE="" DRY=0 STOP_AT=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        probes | smoke | stageA | stageB)
+        probes | smoke | stageA | stageB | repeat)
             [ -z "$STAGE" ] || { echo "s_study.sh: two stages ('$STAGE', '$1')" >&2; exit 2; }
             STAGE="$1" ;;
         --dry-run) DRY=1 ;;
         --stop-at) [ $# -ge 2 ] || { echo "s_study.sh: --stop-at needs 'YYYY-MM-DD HH:MM'" >&2; exit 2; }
             STOP_AT="$2"; shift ;;
-        *) echo "s_study.sh: unknown argument '$1' (probes | smoke | stageA | stageB, --dry-run, --stop-at)" >&2; exit 2 ;;
+        *) echo "s_study.sh: unknown argument '$1' (probes | smoke | stageA | stageB | repeat, --dry-run, --stop-at)" >&2; exit 2 ;;
     esac
     shift
 done
@@ -60,7 +60,8 @@ case "$STAGE" in
     smoke) MODULE="s1_stageA_split_order"; SMOKE=1; RP_CMD=smoke ;;
     stageA) MODULE="s1_stageA_split_order"; SMOKE=0; RP_CMD=start ;;
     stageB) MODULE="s1_stageB_split_order"; SMOKE=0; RP_CMD=start ;;
-    *) echo "s_study.sh: name a stage: probes | smoke | stageA | stageB" >&2; exit 2 ;;
+    repeat) MODULE="s1_repeat_split_order"; SMOKE=0; RP_CMD=start ;;  # picks + measured bests again (11/30)
+    *) echo "s_study.sh: name a stage: probes | smoke | stageA | stageB | repeat" >&2; exit 2 ;;
 esac
 export S_SPLIT_MODULE="$MODULE" S_SMOKE="$SMOKE" OMP_NUM_THREADS="$THREADS"
 RUNS_DIR="${MIG_PARALLEL_RUNS_DIR:-$REPO/runs}"
