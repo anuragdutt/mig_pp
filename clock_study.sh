@@ -141,8 +141,9 @@ case "$PRESET" in
     # Qwen2.5-7B steps 2-3 + 3rd run: Mistral's Run B rules (runb_lists.py / runb_noise_check.py with
     # model qwen_7b), picks from qwen7b_picks.py (qwen7b_freeze.py)
     qwen_step2)
+        # VALIDATE=module: only the pairs with new splits (runb_lists leaves empty pairs out)
         MODEL="qwen_7b"; SPLIT_MODULE="qwen7b_step2_split_order"; EXPECT_SPLITS=""; EXPECT_LAYERS=28
-        STEP_TAG="s2"; NOTIFY_LABEL="P3 Qwen step2" ;;
+        STEP_TAG="s2"; VALIDATE="module"; NOTIFY_LABEL="P3 Qwen step2" ;;
     qwen_step3)
         MODEL="qwen_7b"; SPLIT_MODULE="qwen7b_step3_split_order"; EXPECT_SPLITS=""; EXPECT_LAYERS=28
         STEP_TAG="s3"; NOTIFY_LABEL="P3 Qwen step3" ;;

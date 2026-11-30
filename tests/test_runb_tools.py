@@ -382,8 +382,12 @@ class Qwen(unittest.TestCase):
     def test_no_freeze_no_list(self):
         self.step1(os.path.join(self.d, "s1"))
         for src in ("", "GRAPH = {}\n", qwen_picks_source(half=True)):  # missing, empty, half a version
-            self.picks(src) if src else None
+            if src:
+                self.picks(src)
+            else:  # the repo has the real qwen7b_picks.py since the 11/30 freeze: hide it
+                sys.modules["qwen7b_picks"] = None
             code, out = run_quiet(rl.main, self.cfg(2, self.d))
+            sys.modules.pop("qwen7b_picks", None)
             self.assertEqual(code, 1, out)
             self.assertIn("NO LIST WRITTEN", out)
             self.assertFalse(os.path.exists(os.path.join(self.d, "qwen7b_step2_split_order.py")))
@@ -407,6 +411,14 @@ class Qwen(unittest.TestCase):
                     self.assertTrue(s in measured or s in got, (pair, s))
         sys.modules.pop("qwen7b_step2_split_order", None)
         self.assertNotRegex(out, r"\d{4,}\.\d")  # no latency printed
+
+    def test_empty_pairs_left_out_of_the_module(self):
+        # review 2026-11-30: clock_study.sh rejects an empty list, so a pair with no new split is left out
+        path = os.path.join(self.d, "m.py")
+        rl.write_module(path, {p: ([[20, 4, 2, 2]] if p == (8, 4) else []) for p in rl.PAIRS}, "test")
+        ns = {}
+        exec(open(path).read(), ns)
+        self.assertEqual(ns["ALL"], {(8, 4): [[20, 4, 2, 2]]})
 
     def test_mistral_export_refused_for_qwen(self):
         # review 2026-11-29: model="qwen_7b" with Mistral's export (default paths) wrote a Qwen list

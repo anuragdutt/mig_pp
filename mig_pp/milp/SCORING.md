@@ -95,6 +95,106 @@ mig-s-1 has no CPU governor: the firmware manages the CPU clock (2445 MHz base, 
   above coincides with `clock="fast"` on mig-s-1. v1's launch input is the v7.1 CPU probe per GPU
   (`launch_us` 21.42-21.58 us on GPUs 0-3).
 
+### Result (scored 2026-11-30, S1 stages A + B + repeat on mig-s-1): 45 / 56 picks in the 2% group, provisional
+
+No S1 acceptance threshold was pre-registered. Mistral-7B's (>= 7 of 9 picks in the 2% group, read as
+the same share: >= 11 of 14; median regret <= 1%; worst <= 3%) is applied per model for comparison
+only. Provisional: S2's stages C/D repeat the near-best splits and can move a pair's best measured split.
+
+Data: `../logs/s1_stageA` (782 splits), `s1_stageB` (1,055 splits) and `s1_repeat` (a second run of the
+graph pick and the A+B best per pair, fastest pairs first; `--stop-at` stopped it at 2:15 pm EST with 39
+of 56 jobs complete, 4 cut and 13 not started: 65 rows). Finish checks ALL OK for A and B; every row
+`ok`. Each (model, pair) ran on one GPU in all three stages (checked): the model's home GPU, except
+Qwen2.5-14B (8,4) on GPU 0 and Mistral-Small-24B (32,2) / (64,2) on GPUs 0 / 1; its pick uses that
+GPU's probe set. Measured = median over a split's runs, the three exports pooled. The frozen model was
+reproduced first (all 56 picks' predictions equal `PRED_V1` within 0.2 ms). Script: `wip/score_s1.py`.
+
+Regret of the frozen graph ILP pick (0.00% = the pick is the best measured split; **bold** = outside
+the 2% group):
+
+| Pair | Microbatches | Vicuna-13B | Llama-2-13B | Qwen2.5-14B | Mistral-Small-24B |
+|---|---|---|---|---|---|
+| (8,4) | 2 | +0.72% | +0.45% | **+2.92%** | 0.00% |
+| (16,8) | 2 | +0.04% | +0.70% | **+2.65%** | 0.00% |
+| (32,16) | 2 | +0.75% | +0.47% | +1.91% | 0.00% |
+| (64,32) | 2 | +0.67% | +0.72% | +0.82% | +0.58% |
+| (8,2) | 4 | **+2.44%** | +1.87% | **+3.21%** | +0.17% |
+| (16,4) | 4 | +0.46% | 0.00% | **+2.47%** | 0.00% |
+| (32,8) | 4 | +1.12% | 0.00% | +0.98% | +0.35% |
+| (64,16) | 4 | +0.54% | +0.18% | +0.99% | 0.00% |
+| (16,2) | 8 | 0.00% | +0.24% | **+2.75%** | +1.00% |
+| (32,4) | 8 | +0.59% | +0.71% | **+2.56%** | +1.33% |
+| (64,8) | 8 | 0.00% | 0.00% | **+2.87%** | 0.00% |
+| (32,2) | 16 | +1.42% | +1.17% | **+4.71%** | +0.86% |
+| (64,4) | 16 | 0.00% | 0.00% | **+4.80%** | +0.78% |
+| (64,2) | 32 | +1.22% | +1.21% | **+4.63%** | +0.91% |
+
+| Model | In the 2% group | Median regret | Worst | Median Kendall tau | Mistral-7B's criteria |
+|---|---|---|---|---|---|
+| Vicuna-13B | 13 / 14 | 0.63% | 2.44% (8,2) | +0.74 | met |
+| Llama-2-13B | 14 / 14 | 0.46% | 1.87% (8,2) | +0.75 | met |
+| Qwen2.5-14B | 4 / 14 | 2.70% | 4.80% (64,4) | +0.62 | **none of the three met** |
+| Mistral-Small-24B | 14 / 14 | 0.26% | 1.33% (32,4) | +0.88 | met |
+| All 4 | 45 / 56 | 0.72% | 4.80% | | |
+
+Qwen2.5-14B, pick vs best measured split (runs in brackets):
+
+| Pair | Best measured | Pick | Regret | 2% group | Rank 0, pick - best |
+|---|---|---|---|---|---|
+| (8,4) | [38, 6, 3, 1] (2), 54.22 s | [45, 1, 1, 1] (2) | +2.92% | 11 | +7 |
+| (16,8) | [40, 5, 2, 1] (2), 56.23 s | [45, 1, 1, 1] (2) | +2.65% | 12 | +5 |
+| (32,16) | [36, 8, 3, 1] (2), 59.37 s | [43, 3, 1, 1] (2) | +1.91% | 15 | +7 |
+| (64,32) | [32, 11, 4, 1] (2), 66.25 s | [37, 7, 3, 1] (2) | +0.82% | 11 | +5 |
+| (8,2) | [28, 14, 5, 1] (2), 81.34 s | [26, 15, 6, 1] (2) | +3.21% | 7 | -2 |
+| (16,4) | [29, 13, 5, 1] (1), 82.07 s | [27, 15, 5, 1] (2) | +2.47% | 10 | -2 |
+| (32,8) | [29, 13, 5, 1] (2), 84.34 s | [28, 14, 5, 1] (2) | +0.98% | 13 | -1 |
+| (64,16) | [30, 13, 4, 1] (1), 88.35 s | [28, 14, 5, 1] (2) | +0.99% | 11 | -2 |
+| (16,2) | [26, 14, 6, 2] (2), 125.06 s | [23, 14, 7, 4] (2) | +2.75% | 10 | -3 |
+| (32,4) | [26, 14, 6, 2] (1), 127.09 s | [23, 14, 7, 4] (1) | +2.56% | 15 | -3 |
+| (64,8) | [26, 13, 6, 3] (1), 130.01 s | [25, 14, 6, 3] (1) | +2.87% | 7 | -1 |
+| (32,2) | [24, 13, 7, 4] (1), 204.29 s | [23, 14, 7, 4] (1) | +4.71% | 2 | -1 |
+| (64,4) | [24, 13, 7, 4] (1), 207.24 s | [23, 14, 7, 4] (1) | +4.80% | 2 | -1 |
+| (64,2) | [24, 13, 7, 4] (1), 365.04 s | [23, 13, 7, 5] (1) | +4.63% | 1 | -1 |
+
+- At 2 microbatches the pick holds 5-7 more layers on rank 0 than the best; at 4-32 microbatches 1-3
+  fewer. At 16-32 microbatches the pick is one layer from the best and costs 4.6-4.8%: the 2% group
+  holds 1-2 splits there and every one-layer move of the best was measured.
+- 4 of the 10 misses have two runs of both the best and the pick ((8,4), (16,8), (8,2), (16,2)); the
+  other 6 rest on one run of the best or the pick (pairs the repeat did not reach).
+
+Baselines (context): median regret vs the same best (picks in the 2% group). "Predicted infeasible" =
+the memory model says the split does not fit, so stage B never ran it (not a measured OOM).
+
+| Model | Graph ILP | GPipe ILP | Memory 4:2:1:1 | GPC 3:2:1:1 | Even |
+|---|---|---|---|---|---|
+| Vicuna-13B | +0.63% (13 / 14) | +3.1% (5 / 14) | +7.8% (5 / 14) | +13.1% (0 / 14) | +53.2% (0 / 5; fits at 5 pairs) |
+| Llama-2-13B | +0.46% (14 / 14) | +3.0% (6 / 14) | +7.8% (4 / 14) | +13.1% (0 / 14) | +53.4% (0 / 5; fits at 5 pairs) |
+| Qwen2.5-14B | +2.70% (4 / 14) | +7.1% (0 / 14) | +18.0% (0 / 14) | +23.8% (0 / 14) | predicted infeasible |
+| Mistral-Small-24B | +0.26% (14 / 14) | +1.5% (8 / 14) | +11.8% (0 / 14) | predicted infeasible | predicted infeasible |
+| All 4: median, worst | +0.72%, +4.80% (45 / 56) | +3.5%, +16.5% (19 / 56) | +12.1%, +25.5% (9 / 56) | +20.4%, +32.0% (0 / 42) | +53.3%, +56.9% (0 / 10) |
+
+- The graph ILP's regret is <= every measured baseline's at 47 / 56 pairs. The other 9: the GPipe ILP
+  pick is ahead by 0.05-0.69 points at Vicuna-13B (64,32) and (64,16), Llama-2-13B (64,32),
+  Qwen2.5-14B (64,8) and Mistral-Small-24B (32,4); memory 4:2:1:1 = [20, 10, 5, 5] is itself the best
+  measured split at Vicuna-13B and Llama-2-13B (32,2) and (64,2) (graph +1.17% to +1.42%). The graph
+  pick is in the 2% group at 8 of the 9 (not Qwen2.5-14B (64,8): +2.87% vs GPipe +2.18%).
+- Repeat noise: 65 splits have two runs; their spread (slower / faster - 1) has a median of 0.10-0.30%
+  per model, worst 1.11%. The repeat changed the best measured split at 9 pairs and no pair's verdict
+  (A + B alone: 45 / 56, median 0.81%, worst 4.80%).
+- Coverage: the best measured split rests on one run at 25 / 56 pairs (Vicuna-13B 8, Llama-2-13B 5,
+  Qwen2.5-14B 7, Mistral-Small-24B 5), the pick at 17. At 24 pairs some one-layer moves of the best
+  (or its rank 2 <-> 3 swap; >= 1 layer per rank, fitting in memory) were never measured: 102 splits
+  (Vicuna-13B 17 at 5 pairs, Llama-2-13B 8 at 3, Qwen2.5-14B 25 at 6, Mistral-Small-24B 52 at 10).
+  Measuring them can only lower a best, so regret there can only stay or rise (repeats aside). They
+  are the input for S2's edge-coverage rule, which is written after this score was seen.
+- Sensitivity (`clock="schedutil"` with mig-s-1's governor-response probe): predictions equal the
+  primary's at all 1,837 measured splits (slow factor 1.0 changes no term), so the same picks and score.
+- Predicted level (not scored): 4.3-8.0% below measured at 2 microbatches, 3.6% below to 0.6% above at
+  4-32.
+- Model changes follow the agreed sequence (`current.md`, step 6): only where a reproducible miss
+  changes the pick; S2's stage C gives the second runs. The Qwen2.5-7B test runs with the frozen setup
+  as pre-registered (seal note in its section).
+
 ## Development check: probe sets, nothing fitted (2026-11-16)
 
 `graph_placement` with `hardware_constants.CONSTANTS["mig1"]` / `["mig2"]` (probe_sets/*.json from
@@ -550,3 +650,9 @@ pick's and the baselines' regret, and v2 (if frozen) are reported as context, wi
 measured. Even [7, 7, 7, 7] and GPC-proportional [12, 8, 4, 4] do not fit at any pair (memory model:
 rank 3's 5GB slice beside the 152k-vocab head); they are never run and are reported as "predicted
 infeasible", not as measured OOMs.
+
+**Seal note (2026-11-30):** S1's score, Qwen2.5-14B's misses included (4 / 14 in the 2% group, worst
++4.80%; "S1 clock mode", "Result"), was seen by the user and Claude on Mon 11/30 before 4:00 pm EST:
+before this freeze (`qwen7b_freeze.py`, not yet run) and before Qwen-7B's step-1 data reached the Mac
+(exported on mig5, not copied). The setup above is fixed and the freeze is mechanical; nothing in it is
+chosen with the Qwen2.5-14B result in mind.

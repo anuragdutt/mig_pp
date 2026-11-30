@@ -16,6 +16,11 @@ PRIMARY = S1's decision (wip/ilp_v2_validate.py at the S1 handoff; SCORING.md): 
 every model. Needs PuLP < 3 (as the ILP tests).
 
 Edit CONFIG in main(), then:  PYTHONPATH=<pulplib> .venv/bin/python qwen7b_freeze.py
+
+The staged qwen7b_picks.py (2026-11-30, 4:54 pm EST) is v1 only: probe v7.2 was skipped on the user's
+call (GPU time). It regenerates with CONFIG skip_launch_probe=True:
+  PYTHONPATH=<pulplib> .venv/bin/python -c "import qwen7b_freeze as q; q.main(dict(launch_json=None,
+      launch_method='deep_real', primary='v1', skip_launch_probe=True, out=q.os.path.join(q.HERE, 'qwen7b_picks.py')))"
 """
 
 import os
@@ -31,6 +36,8 @@ import runb_lists as rl  # noqa: E402
 import s1_freeze  # noqa: E402
 
 MODEL = "qwen_7b"
+SKIPPED = ("mig5 probe set v7.1; v1 only, frozen 2026-11-30 before step-1 data was read; "
+           "probe v7.2 not run (user: no wait), so no v2")
 SLICE_GB = [20, 10, 5, 5]
 
 
@@ -86,10 +93,21 @@ def main(config=None):
         launch_method="deep_real",
         primary="v1",  # S1's decision (wip/ilp_v2_validate.py), the same for every model
         out=os.path.join(HERE, "qwen7b_picks.py"),
+        skip_launch_probe=False,  # True: v1 only, no probe v7.2 read (explicit; a missing file still stops)
     )
     c = CONFIG
     if c["primary"] not in ("v1", "v2"):  # typed by hand: "V2" would label v1's picks as v2
         raise SystemExit(f"NO PICKS WRITTEN: primary must be 'v1' or 'v2', not {c['primary']!r}")
+    if c.get("skip_launch_probe"):
+        if c["primary"] != "v1":
+            raise SystemExit("NO PICKS WRITTEN: skip_launch_probe needs primary 'v1'")
+        v1 = picks("v1")
+        bad = check(v1)
+        if bad:
+            raise SystemExit("NO PICKS WRITTEN, picks outside the space:\n  " + "\n  ".join(bad))
+        write_picks(c["out"], "v1", v1, None, None, SKIPPED)
+        print(f"wrote {c['out']} (PRIMARY v1, probe v7.2 skipped: no v2)")
+        return
     path = os.path.expanduser(c["launch_json"])
     if not os.path.exists(path):  # a typo must not turn into a quiet v1-only freeze
         raise SystemExit(f"NO PICKS WRITTEN: no probe v7.2 export at {path}")

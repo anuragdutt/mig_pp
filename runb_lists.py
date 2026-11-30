@@ -231,11 +231,19 @@ def step3_list(mm, measured, pair, pct, spec=None):
     return out
 
 
+def step2_pairs_of(spec):
+    """The pairs the model's step-2 module lists (its step 2 ran exactly these), in PAIRS order."""
+    mod = importlib.import_module(f"{spec['stem']}_step2_split_order")
+    return [p for p in PAIRS if p in mod.ALL and mod.ALL[p]]
+
+
 def write_module(path, lists, header):
+    """ALL = {pair: splits}; a pair with no splits is left out (clock_study.sh rejects empty lists,
+    and VALIDATE="module" runs exactly the pairs listed)."""
     with open(path, "w") as f:
         f.write(f'"""{header}"""\n\n')
         f.write("ALL = {\n")
-        for pair in PAIRS:
+        for pair in [p for p in PAIRS if lists[p]]:
             f.write(f"    {pair}: {[list(s) for s in lists[pair]]},\n")
         f.write("}\n")
 
@@ -262,7 +270,9 @@ def main(config=None):
                 if c.get(k) not in (None, pre[i])]
     problems += manifest_problems(c["step1"], PAIRS, pre[1])
     if c["step"] == 3:
-        problems += manifest_problems(c["step2"], PAIRS, pre[2])
+        # step 2 ran only the pairs its module lists (a pair with no new split is left out)
+        step2_pairs = step2_pairs_of(spec)
+        problems += manifest_problems(c["step2"], step2_pairs, pre[2])
         if os.path.realpath(os.path.expanduser(c["step1"])) == os.path.realpath(os.path.expanduser(c["step2"])):
             problems.append("step 1 and step 2 are the same export folder")
     data = load(c["step1"]) if c["step"] == 2 else merge(load(c["step1"]), load(c["step2"]))
@@ -291,7 +301,7 @@ def main(config=None):
     path = os.path.join(c["out_dir"], name + ".py")
     write_module(path, lists, f"Run B step {c['step']} split lists, written by runb_lists.py (rules: TO-DO.md).")
     total = sum(len(v) for v in lists.values())
-    print(f"\nwrote {path}: {total} splits over {len(PAIRS)} pairs. clock_study.sh: SPLIT_MODULE=\"{name}\", "
+    print(f"\nwrote {path}: {total} splits over {sum(1 for p in PAIRS if lists[p])} pairs. clock_study.sh: SPLIT_MODULE=\"{name}\", "
           f"VALIDATE_KIND=\"all\", EXPECT_SPLITS=\"\" (lists differ per pair), EXPECT_LAYERS={spec['layers']}")
 
 
