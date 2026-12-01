@@ -656,3 +656,55 @@ infeasible", not as measured OOMs.
 before this freeze (`qwen7b_freeze.py`, not yet run) and before Qwen-7B's step-1 data reached the Mac
 (exported on mig5, not copied). The setup above is fixed and the freeze is mechanical; nothing in it is
 chosen with the Qwen2.5-14B result in mind.
+
+**Freeze record (2026-11-30):** `qwen7b_picks.py` was written Mon 11/30 4:54 pm EST, v1 only. Probe v7.2
+on mig5 was skipped on the user's call (GPU time), so no v2 exists (it was context only). Step 1's
+export reached the Mac at 4:24 pm; before the freeze only its row counts and statuses were checked (909
+rows, all `ok`), no latency. Also seen before the freeze: a per-rank check of S1 (validation only;
+measured layer-stack time vs the ILP's per-layer prediction, Qwen2.5-14B and Llama-2-13B alike).
+`qwen7b_freeze.py` with `skip_launch_probe=True` (command in its docstring) regenerates the file
+byte-identical.
+
+| Pair | Frozen pick | Predicted | GPipe ILP pick |
+|---|---|---|---|
+| (8,4) / (16,8) / (32,16) | [21, 4, 2, 1] | 33.32 / 34.04 / 35.19 s | [17, 9, 1, 1] |
+| (8,2) / (16,4) / (32,8) | [16, 8, 3, 1] | 48.45 / 48.80 / 49.69 s | [14, 8, 4, 2] |
+| (16,2) / (32,4) | [15, 8, 4, 1] | 74.06 / 74.89 s | [14, 8, 4, 2] |
+| (32,2) | [14, 8, 4, 2] | 125.01 s | [14, 8, 4, 2] |
+
+### Result (scored 2026-12-01, P3 Qwen on mig5, steps 1-3): PASS
+
+Data: `../logs/mig5_p3_qwen_step1` (101 splits x 9 pairs), `_step2` (32 splits over the 6 pairs with
+unmeasured one-layer moves; (16,2), (32,4), (32,2) had none), `_step3` (62 splits: the 3% group after
+steps 1-2 + picks + baselines, all 9 pairs). Every row `ok`. Noise check (`runb_noise_check.py`): all 9
+pairs ok (median repeat difference 0.07-0.27%, worst split 1.11%), no 3rd run. Every best and every pick
+has 2 runs. Measured = median over a split's runs. Script: `wip/score_qwen7b.py` (FINAL inputs).
+
+| Pair | Best measured | Frozen pick | Regret | Rank | Kendall tau (list) | Verdict |
+|---|---|---|---|---|---|---|
+| (8,4) | [18, 6, 3, 1], 37.62 s | [21, 4, 2, 1] | +1.90% | 7 / 112 | +0.79 | in group |
+| (16,8) | [18, 6, 3, 1], 38.33 s | [21, 4, 2, 1] | +1.44% | 4 / 110 | +0.80 | in group |
+| (32,16) | [18, 6, 3, 1], 39.59 s | [21, 4, 2, 1] | +2.16% | 9 / 110 | +0.75 | **miss** |
+| (8,2) | [15, 8, 4, 1], 51.38 s | [16, 8, 3, 1] | +1.24% | 2 / 102 | +0.82 | in group |
+| (16,4) | [15, 8, 4, 1], 52.12 s | [16, 8, 3, 1] | +0.77% | 2 / 102 | +0.84 | in group |
+| (32,8) | [15, 8, 4, 1], 53.11 s | [16, 8, 3, 1] | +0.59% | 2 / 102 | +0.86 | in group |
+| (16,2) | [15, 8, 4, 1], 78.46 s | the same | 0.00% | 1 / 101 | +0.93 | best |
+| (32,4) | [15, 8, 4, 1], 79.46 s | the same | 0.00% | 1 / 101 | +0.92 | best |
+| (32,2) | [14, 8, 4, 2], 129.55 s | the same | 0.00% | 1 / 101 | +0.96 | best |
+
+**Acceptance: 8 / 9 picks in the 2% group (>= 7), median regret 0.77% (<= 1%), worst 2.16% (<= 3%):
+PASS on all three.** Median Kendall tau +0.84 (context).
+
+| Baseline | Median | Worst | In 2% group |
+|---|---|---|---|
+| Even [7, 7, 7, 7], GPC [12, 8, 4, 4] | predicted infeasible, never run | | |
+| Memory 4:2:1:1 [14, 7, 4, 3] | +12.6% | +13.7% | 0 / 9 |
+| GPipe ILP (frozen picks) | +4.3% | +9.0% | 3 / 9 ((16,2) +0.63%, (32,4) +0.62%, (32,2) 0.00%) |
+
+- The graph ILP's regret is <= every measured baseline's at all 9 pairs; it stays primary.
+- Step 2 found no faster split: every pair's best after step 3 is its step-1 best. Step 1 alone gave
+  8 / 9, median 0.81%, worst 2.49%; the repeat moved no verdict.
+- At 2 microbatches the pick holds 3 more layers on rank 0 than the best (the S1 direction, smaller
+  than Qwen2.5-14B's 5-7); at 4 microbatches one layer more on rank 0 (rank 2 one less).
+- Predicted level 3.5-13% below measured (-13% at 2 microbatches): not scored.
+- **Frozen setup on the 40GB card, main condition, blind / held-out:** Mistral-7B 8 / 9, Qwen2.5-7B 8 / 9.
