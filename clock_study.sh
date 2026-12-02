@@ -86,11 +86,13 @@ PROBE_DIR="probes_v71_$HOST"  # --probes: output folder, relative to the repo ro
 PROBE_LABEL="P3 probes"  # --probes: title of the phone notifications
 LAUNCH_DIR="probes_v72_launch_$HOST"  # --launch-probe: output folder (probe v7.2); never overwritten
 
-# Wall seconds per split, measured in runs 10-15; only for the time estimate.
+# Wall seconds per split, mig5 under the main condition (Qwen2.5-7B step 1, 101 splits per pair, job
+# wall time / splits; Llama-2-7B 1a's (32,8) block took 102 s per split vs 106 here). Only for the time
+# estimate and the watchdog (2x the estimate). Was runs 10-15 (80-182 s), which ran ~8-13% short.
 sec_per_split() {
     case "$1" in
-        8,4) echo 80 ;; 16,8) echo 83 ;; 32,16) echo 100 ;; 8,2) echo 92 ;; 16,4) echo 95 ;;
-        32,8) echo 100 ;; 16,2) echo 124 ;; 32,4) echo 127 ;; 32,2) echo 182 ;; *) echo 100 ;;
+        8,4) echo 87 ;; 16,8) echo 88 ;; 32,16) echo 89 ;; 8,2) echo 104 ;; 16,4) echo 105 ;;
+        32,8) echo 106 ;; 16,2) echo 137 ;; 32,4) echo 139 ;; 32,2) echo 205 ;; *) echo 110 ;;
     esac
 }
 
@@ -104,12 +106,12 @@ for a in "$@"; do
         --probes) PROBES=1 ;;
         --launch-probe) PROBES=1; LAUNCH_PROBE=1 ;;
         runB_step1 | runB_step2 | runB_step3 | runB_step3_rerun | runB_post | vicuna_topup | qwen_step1 \
-        | qwen_step2 | qwen_step3 | qwen_step3_rerun | llama_step1a | llama_step1b)
+        | qwen_step2 | qwen_step3 | qwen_step3_rerun | llama_step1a | llama_step1b | llama_step1c)
             [ -z "$PRESET" ] || { echo "clock_study.sh: two presets ('$PRESET', '$a')" >&2; exit 2; }
             PRESET="$a" ;;
         *) echo "clock_study.sh: unknown argument '$a' (--dry-run, --probes, --launch-probe, or a preset:" \
                "runB_step1 runB_step2 runB_step3 runB_step3_rerun runB_post vicuna_topup qwen_step1 qwen_step2 qwen_step3" \
-               "qwen_step3_rerun llama_step1a llama_step1b)" >&2; exit 2 ;;
+               "qwen_step3_rerun llama_step1a llama_step1b llama_step1c)" >&2; exit 2 ;;
     esac
 done
 # Mistral-7B, main condition, 1 pass over SPLIT_MODULE.ALL unless set otherwise; "module" = the pairs
@@ -138,15 +140,18 @@ case "$PRESET" in
         # per pair, all 9 pairs, one run each; every rank >= 1 decoder layer (SCORING.md, "Search space")
         MODEL="qwen_7b"; SPLIT_MODULE="qwen7b_40gb_split_order"; EXPECT_SPLITS=101; EXPECT_LAYERS=28
         STEP_TAG="s1"; NOTIFY_LABEL="P3 Qwen step1" ;;
-    llama_step1a | llama_step1b)
+    llama_step1a | llama_step1b | llama_step1c)
         # Llama-2-7B step 1 (user, 2026-12-01): Mistral-7B's step-1 list minus the splits the memory
         # model predicts do not fit (llama7b_40gb_split_order: 132 at the batch-32 pairs, 136 else),
-        # one run each; Run B method, as Mistral and Qwen. ~37 h in all, so two parts: a = the 2- and
-        # 4-microbatch pairs (~21 h), b = the 8-16 microbatch pairs (~16 h).
+        # one run each; Run B method, as Mistral and Qwen. ~38 h in all, so three parts: a = the 2- and
+        # 4-microbatch pairs, b = (16,2) + (32,2) (~12.7 h), c = (32,4) (~5.1 h) (user, 2026-12-02: b as
+        # first planned, ~17.8 h at mig5's per-split times, did not fit the window). Hours from
+        # sec_per_split (mig5, main condition), as the startup message prints them.
         MODEL="llama_7b"; SPLIT_MODULE="llama7b_40gb_split_order"; EXPECT_SPLITS=""; EXPECT_LAYERS=32
         STEP_TAG="s1"; NOTIFY_LABEL="P3 Llama $PRESET"
         if [ "$PRESET" = llama_step1a ]; then VALIDATE="8,4;16,8;32,16;8,2;16,4;32,8"
-        else VALIDATE="16,2;32,4;32,2"; fi ;;
+        elif [ "$PRESET" = llama_step1b ]; then VALIDATE="16,2;32,2"
+        else VALIDATE="32,4"; fi ;;
     # Qwen2.5-7B steps 2-3 + 3rd run: Mistral's Run B rules (runb_lists.py / runb_noise_check.py with
     # model qwen_7b), picks from qwen7b_picks.py (qwen7b_freeze.py)
     qwen_step2)

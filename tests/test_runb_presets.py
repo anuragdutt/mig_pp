@@ -103,6 +103,19 @@ class Presets(unittest.TestCase):
         self.assertEqual(blocks(out), [(f"{b},{mb}", 101) for b, mb in PAIRS])
         self.assertIn("model qwen_7b", out)
 
+    def test_llama_step1_parts(self):
+        # a + b + c = all 9 pairs once; 132 splits at the batch-32 pairs, 136 else (memory-filtered list)
+        want = {"llama_step1a": ["8,4", "16,8", "32,16", "8,2", "16,4", "32,8"],
+                "llama_step1b": ["16,2", "32,2"], "llama_step1c": ["32,4"]}
+        seen = []
+        for preset, pairs in want.items():
+            code, out = dry_run([preset])
+            self.assertEqual(code, 0, out)
+            self.assertEqual(blocks(out), [(p, 132 if p.startswith("32,") else 136) for p in pairs])
+            self.assertIn("model llama_7b", out)
+            seen += pairs
+        self.assertEqual(sorted(seen), sorted(f"{b},{mb}" for b, mb in PAIRS))
+
     def test_launch_probe_dry_run(self):
         code, out = dry_run(["--launch-probe"])
         self.assertEqual(code, 0, out)

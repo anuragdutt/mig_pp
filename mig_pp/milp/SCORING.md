@@ -708,3 +708,128 @@ PASS on all three.** Median Kendall tau +0.84 (context).
   than Qwen2.5-14B's 5-7); at 4 microbatches one layer more on rank 0 (rank 2 one less).
 - Predicted level 3.5-13% below measured (-13% at 2 microbatches): not scored.
 - **Frozen setup on the 40GB card, main condition, blind / held-out:** Mistral-7B 8 / 9, Qwen2.5-7B 8 / 9.
+
+## Pre-registered: Llama-2-7B, held-out main-condition test (written 2026-12-02 5:45 pm EST, before any Llama data reaches the Mac)
+
+**Status of the data:** step 1a (pairs (8,4), (16,8), (32,16), (8,2), (16,4), (32,8); `llama_step1a`)
+finished on mig5 Wed 12/2 11:16 am EST and has not been exported to the Mac; step 1b ((16,2), (32,2))
+starts Wed 12/2 ~6 pm EST, step 1c ((32,4)) later. No Llama-2-7B data exists on the Mac (none in
+oracle_v2 either). Not fully independent: Llama-2-7B has Vicuna-7B's shapes (Vicuna-7B is a
+Llama-2-7B fine-tune), and Vicuna-7B is a development model (re-scored above, 9 / 9); the picks are
+therefore Vicuna-7B's. What is new is the measured surface of a different checkpoint on the same card.
+
+**Model (frozen): v1**, the setup Mistral-7B and Qwen2.5-7B passed with: `graph_placement.py`, probe set
+mig5 (v7.1), `gap_mode="live"`, no pool term, `clock="fast"`, exact search, seq_len 64, max_new_tokens
+512, samples 8, min_last_rank_layers 1. No v2 (none was built for any model). Picks: `llama7b_picks.py`,
+written by `llama7b_freeze.py` Wed 12/2 5:43 pm EST (it stops unless the picks equal Vicuna-7B's).
+The S2 v1.1 draft below does not apply to this test.
+
+| Pair | Frozen pick | Predicted | GPipe ILP pick |
+|---|---|---|---|
+| (8,4) | [27, 3, 1, 1] | 32.51 s | [20, 10, 1, 1] |
+| (16,8) / (32,16) | [23, 6, 2, 1] | 36.28 / 43.50 s | [20, 10, 1, 1] |
+| (8,2) | [19, 9, 3, 1] | 49.97 s | [18, 10, 3, 1] |
+| (16,4) | [19, 9, 3, 1] | 51.54 s | [16, 9, 3, 4] |
+| (32,8) | [19, 9, 3, 1] | 56.38 s | [18, 10, 1, 3] |
+| (16,2) | [16, 9, 4, 3] | 77.77 s | [16, 9, 3, 4] |
+| (32,4) | [17, 9, 4, 2] | 81.92 s | [16, 9, 3, 4] |
+| (32,2) | [16, 9, 4, 3] | 131.18 s | [16, 9, 4, 3] |
+
+**Acceptance (the same as Mistral-7B and Qwen2.5-7B):** passes when all three hold: **at least 7 of 9
+picks in the 2% group**, **median regret <= 1%**, **worst regret <= 3%**. Kendall tau, the GPipe ILP
+pick and the baselines are context, no threshold.
+
+**What is scored:** steps 1-3 (+ 3rd run where the noise check flags), Run B rules, measured value =
+median over a split's runs. Step 1 = `llama7b_40gb_split_order` (Mistral-7B's step-1 list minus the
+memory model's predicted OOMs), exported in three parts (1a, 1b, 1c) and merged. Every graph pick is in
+step 1's list. Frozen picks and baselines missing from it that fit in memory are measured first in step 2
+(`runb_lists.step2_list`, rule (c), always) and repeated in step 3, as for Mistral: the GPipe picks at
+(16,4), (32,8), (16,2), (32,4) and even [8, 8, 8, 8] at (8,4), (8,2), (16,2) (7 splits).
+
+**Baselines (rule, 32 layers):** even [8, 8, 8, 8] fits only at (8,4), (8,2), (16,2) (memory model;
+elsewhere "predicted infeasible"; not in step 1's list, measured from step 2); GPC 3:2:1:1 [14, 9, 5, 4] and memory 4:2:1:1 [16, 8, 4, 4] fit at
+all 9 and are in step 1.
+
+**Seal note:** seen before this freeze: S1's score (Qwen2.5-14B misses), the Qwen2.5-7B PASS, the
+Qwen2.5-14B diagnosis and its what-ifs (none adopted), the S2 v1.1 draft. None changes v1; the freeze
+is mechanical.
+
+## Pre-registered: S2 v1.1 (gap probe at more microbatch sizes), tested on fresh pairs (DRAFT 2026-12-02, sealed only on the user's OK; before any S2 data exists)
+
+**Why, from the mechanism (S1 is the diagnosing data, so S1 scores of v1.1 are post-hoc and labelled so).**
+v1 reads the live kernel-boundary gap at microbatch sizes 1, 8 and 32 and interpolates in log(microbatch
+size). On mig-s-1's 40GB slice the gap at size 1 (3.08-3.55 us per kernel) is about twice the gap at 8
+and 32 (~1.4-1.6 us), so sizes 2-4 sit on the steepest, unmeasured part of the curve. v1.1 measures
+them instead of interpolating.
+
+**v1.1 = v1 with one change:** the gap probe (`measure_common.boundary_gap`, unchanged method: 8 generic
+decode layers, ctx 320, 5 windows, `gap_mode="live"`) at microbatch sizes **1, 2, 4, 8, 16, 32**
+(`PRIMITIVE_CONFIG["gap_mb"]`). The interpolation code is unchanged (piecewise linear in log(size)
+over every measured point). Run once by `s_study.sh probes` at the start of S2 on every slice of all 4
+GPUs, main condition. **Its values go in as measured, whatever they are. No re-probe.** Everything else
+is v1's: S2's own probe set per GPU, `clock="fast"`, no pool term, exact search, >= 1 layer per rank.
+- Check (Mac, 2026-12-02): probe points added at 2 / 4 / 16 with v1's interpolated values leave every
+  prediction identical (216 / 216; scratchpad `gap_identity.py`). So v1.1 differs from v1 only
+  through measured values.
+- Not in v1.1: no launch change (probe v7.2 on mig-s-1 showed no deep-queue change, "S1 clock mode"),
+  no "flat below 8" rule, no ratio from run logs, no what-if from the S1 diagnosis.
+
+**Test data: fresh pairs, never measured on any box** (S1, P runs and oracle_v2 have batch 8/16/32/64 only):
+(24,8) and (48,16) at 3 microbatches, (24,4) and (48,8) at 6, (24,2) and (48,4) at 12, for all 4 S
+models: 24 pairs. Each pair's list: the v1 pick, the v1.1 pick, the control pick (below) where it differs from
+both, the GPipe v1 pick, every one-layer move
+and the rank 2 <-> 3 swap of the v1 and v1.1 picks (>= 1 layer per rank, fits in memory), and memory
+4:2:1:1 where it fits. Then a second run of the 3% group and of every pick: v1, v1.1, the control and
+the GPipe v1 pick, inside the 3% group or not (built on the box from the first run; no Mac step). Best = the fastest measured split in that list, so regret is a lower bound.
+
+**Scoring:** as before (median over runs, regret vs the best measured, 2% group, Kendall tau over the
+list). v1 and v1.1 are each scored on their own picks, on the same data. **Acceptance for v1.1
+(proposal):** Mistral-7B's share: >= 19 / 24 picks in the 2% group, median regret <= 1%, worst <= 3%;
+Qwen2.5-14B's 6 pairs also reported alone. v1 on the same pairs is a further blind test of v1. Both are
+reported whatever the outcome. v1 stays the headline for S1, Mistral-7B and Qwen2.5-7B.
+
+**Rounds:** one probe, one version. A v1.2 only if its mechanism and probe are written here before
+that probe runs; at most one more round; every round reported.
+
+**Lanes:** home GPUs as S1 (0 Vicuna-13B, 1 Llama-2-13B, 2 Qwen2.5-14B, 3 Mistral-Small-24B), Mistral
+(24,2) on GPU 0 and (48,16) on GPU 1 (their v1 picks are the same on every GPU). v1 lists ~22.9
+GPU-h at S1 wall times, ~5.3-5.9 h per GPU, plus v1.1's extra splits where its picks differ.
+
+**v1 picks on the fresh pairs (frozen v1, S1 probe sets, computed 2026-12-02; no measured data read).**
+**These are v1's scored picks** (the frozen object, S1 probe sets, fixed today), so v1's test is
+blind from today.
+
+**Control (review, 2026-12-02):** v1 and v1.1 differ in two ways: S2's fresh probe draw and the added
+gap points. The control separates them: the v1 setup on S2's probe set with the gap read at mb 1 / 8 /
+32 only (the 2 / 4 / 16 points dropped). Its pick is measured at every pair where it differs from
+both the v1 and the v1.1 pick (at most 24 extra first-pass splits) and, like every pick, run a second
+time whether or not it is in the 3% group (at most 24 more), so all three versions' regrets rest on two
+runs. Scored like the others, reported as context, no threshold: control vs v1 = the new
+probe draw, v1.1 vs control = the gap points alone.
+
+| Model | Pair | GPU | v1 pick | Predicted | Across GPUs |
+|---|---|---|---|---|---|
+| vicuna_13b | (24, 8) | 0 | [26, 11, 2, 1] | 66.86 s | same on all 4 GPUs |
+| vicuna_13b | (48, 16) | 0 | [25, 12, 2, 1] | 79.50 s | same on all 4 GPUs |
+| vicuna_13b | (24, 4) | 0 | [22, 11, 4, 3] | 97.49 s | same on all 4 GPUs |
+| vicuna_13b | (48, 8) | 0 | [22, 11, 4, 3] | 107.14 s | same on all 4 GPUs |
+| vicuna_13b | (24, 2) | 0 | [20, 11, 5, 4] | 155.52 s | same on all 4 GPUs |
+| vicuna_13b | (48, 4) | 0 | [20, 11, 5, 4] | 161.67 s | same on all 4 GPUs |
+| llama_13b | (24, 8) | 1 | [26, 11, 2, 1] | 67.04 s | same on all 4 GPUs |
+| llama_13b | (48, 16) | 1 | [25, 12, 2, 1] | 79.62 s | same on all 4 GPUs |
+| llama_13b | (24, 4) | 1 | [22, 11, 4, 3] | 97.74 s | same on all 4 GPUs |
+| llama_13b | (48, 8) | 1 | [22, 11, 4, 3] | 107.38 s | same on all 4 GPUs |
+| llama_13b | (24, 2) | 1 | [20, 11, 5, 4] | 155.15 s | same on all 4 GPUs |
+| llama_13b | (48, 4) | 1 | [20, 11, 5, 4] | 161.92 s | same on all 4 GPUs |
+| qwen_14b | (24, 8) | 2 | [33, 10, 4, 1] | 72.71 s | GPU-dependent: [29, 13, 5, 1], [33, 10, 4, 1] |
+| qwen_14b | (48, 16) | 2 | [33, 10, 4, 1] | 74.65 s | same on all 4 GPUs |
+| qwen_14b | (24, 4) | 2 | [25, 15, 6, 2] | 106.98 s | same on all 4 GPUs |
+| qwen_14b | (48, 8) | 2 | [25, 14, 6, 3] | 109.68 s | same on all 4 GPUs |
+| qwen_14b | (24, 2) | 2 | [23, 14, 7, 4] | 169.90 s | same on all 4 GPUs |
+| qwen_14b | (48, 4) | 2 | [23, 14, 7, 4] | 171.17 s | same on all 4 GPUs |
+| mistral_24b | (24, 8) | 3 | [24, 12, 3, 1] | 90.54 s | GPU-dependent: [23, 13, 3, 1], [24, 12, 3, 1] |
+| mistral_24b | (48, 16) | 1 | [23, 13, 3, 1] | 95.55 s | same on all 4 GPUs |
+| mistral_24b | (24, 4) | 3 | [21, 12, 5, 2] | 141.86 s | GPU-dependent: [20, 12, 5, 3], [21, 12, 5, 2] |
+| mistral_24b | (48, 8) | 3 | [21, 12, 5, 2] | 144.86 s | same on all 4 GPUs |
+| mistral_24b | (24, 2) | 0 | [19, 11, 6, 4] | 235.12 s | same on all 4 GPUs |
+| mistral_24b | (48, 4) | 3 | [19, 11, 6, 4] | 238.70 s | same on all 4 GPUs |
