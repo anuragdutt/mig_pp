@@ -754,7 +754,14 @@ all 9 and are in step 1.
 Qwen2.5-14B diagnosis and its what-ifs (none adopted), the S2 v1.1 draft. None changes v1; the freeze
 is mechanical.
 
-## Pre-registered: S2 v1.1 (gap probe at more microbatch sizes), tested on fresh pairs (DRAFT 2026-12-02, sealed only on the user's OK; before any S2 data exists)
+## Pre-registered: S2 v1.1 (gap divisor fix + gap probe at more microbatch sizes), tested on fresh pairs (written 2026-12-02, revised and SEALED 2026-12-13 on the user's OK, before any S2 data exists)
+
+**Sealed.** The thresholds, the four-version design and the lease priority below were fixed on
+2026-12-13, before the S2 probe ran and before any S2 measurement existed. Nothing in this section is
+to be edited once S2 data is opened; a later change goes in a new section with its own date, and the
+original stays as written. The 2026-12-13 revision (two acceptance criteria instead of one, four
+versions instead of two, the divisor fix named as part of v1.1) was made in response to code review of
+the probe, not to any measurement.
 
 **Why, from the mechanism (S1 is the diagnosing data, so S1 scores of v1.1 are post-hoc and labelled so).**
 v1 reads the live kernel-boundary gap at microbatch sizes 1, 8 and 32 and interpolates in log(microbatch
@@ -762,17 +769,40 @@ size). On mig-s-1's 40GB slice the gap at size 1 (3.08-3.55 us per kernel) is ab
 and 32 (~1.4-1.6 us), so sizes 2-4 sit on the steepest, unmeasured part of the curve. v1.1 measures
 them instead of interpolating.
 
-**v1.1 = v1 with one change:** the gap probe (`measure_common.boundary_gap`, unchanged method: 8 generic
-decode layers, ctx 320, 5 windows, `gap_mode="live"`) at microbatch sizes **1, 2, 4, 8, 16, 32**
-(`PRIMITIVE_CONFIG["gap_mb"]`). The interpolation code is unchanged (piecewise linear in log(size)
-over every measured point). Run once by `s_study.sh probes` at the start of S2 on every slice of all 4
-GPUs, main condition. **Its values go in as measured, whatever they are. No re-probe.** Everything else
-is v1's: S2's own probe set per GPU, `clock="fast"`, no pool term, exact search, >= 1 layer per rank.
+**v1.1 = v1 with two changes (revised 2026-12-13, after the second review; still before any S2 data).**
+The 2026-12-02 draft called this "one change". It is two, because a probe bug was found on 2026-12-13
+and fixed before the probe runs:
+
+1. **The gap's divisor (bug fix).** `boundary_gap` divided the stack's total idle time by the kernel
+   count *including* Memcpy/Memset, while `graph_placement` multiplies the per-kernel rate by the
+   layer's **compute**-kernel count from `layer_ops.layer_us`. Two conventions, and they differ by a
+   different amount at each microbatch size, so the error varied across the curve: on mig-s-1's 40GB
+   slice the gap term was charged ~17% low at mb 1, ~2% low at mb 8 and correct at mb 32. The probe now
+   records both counts and divides by the compute count. The ILP is unchanged -- it always expected a
+   per-compute-kernel rate; the probe supplied the wrong one.
+2. **The gap at microbatch sizes 1, 2, 4, 8, 16, 32** instead of 1, 8, 32 (`PRIMITIVE_CONFIG["gap_mb"]`),
+   measuring the steep part of the curve instead of interpolating across it.
+
+Probe method otherwise unchanged (8 generic decode layers, ctx 320, 5 windows, `gap_mode="live"`), plus
+`kernel_names`: the compute kernels by name, recorded from one window per size, so the count is
+explained from measurement. **No claim is made that the count differences are allocator memsets** -- the
+S1 counts per layer are 40GB 48 / 41 / 40 and 20GB 48 / 45 / 41 at mb 1 / 8 / 32 but 10GB 40 / 42 / 41,
+which rises, so that story does not fit and the names will settle it. If a kernel the op list does not
+model shows up by name (e.g. a flash-attention split-KV combine), that is a finding about `layer_ops`
+affecting every model's GPU term, reported separately and **not** folded into v1.1.
+
+Run once by `s_study.sh probes` at the start of S2 on every slice of all 4 GPUs, main condition. **Its
+values go in as measured, whatever they are. No re-probe.** Everything else is v1's: S2's own probe set
+per GPU, `clock="fast"`, no pool term, exact search, >= 1 layer per rank.
 - Check (Mac, 2026-12-02): probe points added at 2 / 4 / 16 with v1's interpolated values leave every
-  prediction identical (216 / 216; scratchpad `gap_identity.py`). So v1.1 differs from v1 only
-  through measured values.
-- Not in v1.1: no launch change (probe v7.2 on mig-s-1 showed no deep-queue change, "S1 clock mode"),
-  no "flat below 8" rule, no ratio from run logs, no what-if from the S1 diagnosis.
+  prediction identical (216 / 216; scratchpad `gap_identity.py`). So the added points change predictions
+  only through measured values.
+- Check (Mac, 2026-12-13): the frozen-pick tests reproduce all S1 picks after the divisor fix, since the
+  fix changes what the probe *records*, not how the graph composes it.
+- Not in v1.1: no launch change (probe v7.2 on mig-s-1 showed no deep-queue change, "S1 clock mode"; and
+  per-slice launch would need `launch_us` plumbed per slice through `probe_constants` and
+  `graph_placement`, not a probe-only change), no "flat below 8" rule, no ratio from run logs, no
+  what-if from the S1 diagnosis.
 
 **Test data: fresh pairs, never measured on any box** (S1, P runs and oracle_v2 have batch 8/16/32/64 only):
 (24,8) and (48,16) at 3 microbatches, (24,4) and (48,8) at 6, (24,2) and (48,4) at 12, for all 4 S
@@ -783,10 +813,30 @@ and the rank 2 <-> 3 swap of the v1 and v1.1 picks (>= 1 layer per rank, fits in
 the GPipe v1 pick, inside the 3% group or not (built on the box from the first run; no Mac step). Best = the fastest measured split in that list, so regret is a lower bound.
 
 **Scoring:** as before (median over runs, regret vs the best measured, 2% group, Kendall tau over the
-list). v1 and v1.1 are each scored on their own picks, on the same data. **Acceptance for v1.1
-(proposal):** Mistral-7B's share: >= 19 / 24 picks in the 2% group, median regret <= 1%, worst <= 3%;
-Qwen2.5-14B's 6 pairs also reported alone. v1 on the same pairs is a further blind test of v1. Both are
+list). All four versions are scored on their own picks, on the same data. **Acceptance for v1.1
+(revised 2026-12-13, second review):** two thresholds, **both** required, because the overall one can be
+met while the model that motivated v1.1 stays broken -- 19 / 24 passes even if Qwen manages 1 / 6, as
+long as the other three models go 18 / 18.
+1. **Overall:** >= 19 / 24 picks in the 2% group, median regret <= 1%, worst <= 3%.
+2. **Qwen2.5-14B alone (the motivating model):** >= 4 / 6 of its fresh pairs in the 2% group and worst
+   regret <= 3%. Below that, v1.1 is reported as **not accepted for Qwen-14B** whatever the overall
+   number says, and v1 stays the headline.
+
+**If the lease only allows the reduced Qwen experiment** (probes + S1 development check + Qwen-14B's 6
+pairs, without the other three models' 18): criterion 2 is scored as written and criterion 1 is
+**reported as not evaluated**, never as passed on 6 pairs. A Qwen-only result is reported as a
+single-model test with its pair count stated, and the paper says the other three models were not
+re-tested on fresh pairs in that round. v1 on the same pairs is a further blind test of v1. Both are
 reported whatever the outcome. v1 stays the headline for S1, Mistral-7B and Qwen2.5-7B.
+
+**Lease priority (2026-12-13).** The goal is a decent first-draft paper by end of January, and a
+reviewer round can buy later GPU time, so the lease is ordered by what cannot be got any other way:
+(1) the probes, (2) the S1 development check (indication only, never a paper number), (3) the
+Qwen2.5-14B fresh-pair test, (4) S1 Stage C with whatever time remains. Stage C is 13.57 h on its
+longest lane and only sharpens an already-reportable provisional 45/56, so it may be reported partial
+with the noise caveat. Qwen-14B's test stays on SXM4: it has **no feasible split** on PCIe 20/10/5/5
+(last rank needs 5,230 MiB for one decoder layer against 4,864 MiB; Mistral-24B likewise at 5,150 MiB),
+verified against `memory_limits.py` on 2026-12-13.
 
 **Rounds:** one probe, one version. A v1.2 only if its mechanism and probe are written here before
 that probe runs; at most one more round; every round reported.
@@ -799,13 +849,24 @@ GPU-h at S1 wall times, ~5.3-5.9 h per GPU, plus v1.1's extra splits where its p
 **These are v1's scored picks** (the frozen object, S1 probe sets, fixed today), so v1's test is
 blind from today.
 
-**Control (review, 2026-12-02):** v1 and v1.1 differ in two ways: S2's fresh probe draw and the added
-gap points. The control separates them: the v1 setup on S2's probe set with the gap read at mb 1 / 8 /
-32 only (the 2 / 4 / 16 points dropped). Its pick is measured at every pair where it differs from
-both the v1 and the v1.1 pick (at most 24 extra first-pass splits) and, like every pick, run a second
-time whether or not it is in the 3% group (at most 24 more), so all three versions' regrets rest on two
-runs. Scored like the others, reported as context, no threshold: control vs v1 = the new
-probe draw, v1.1 vs control = the gap points alone.
+**Controls: four versions, not two (revised 2026-12-13, second review).** v1.1 now differs from v1 in
+three ways at once -- a fresh probe draw, the divisor fix and the added gap points -- so two versions
+cannot attribute a change to any of them. Four versions are scored, all computed from the same probe
+output, so only *distinct predicted splits* cost benchmark time:
+
+| Version | Probe data | Divisor | Gap points | What it isolates |
+|---|---|---|---|---|
+| frozen v1 | S1 sets | old (incl. copies) | 1, 8, 32 | the frozen object; blind test of v1 |
+| control 1 | S2 sets | old (incl. copies) | 1, 8, 32 | v1 on a fresh draw: probe-to-probe variation |
+| control 2 | S2 sets | **fixed** (compute) | 1, 8, 32 | control 1 -> 2 = the divisor fix alone |
+| **v1.1** | S2 sets | **fixed** (compute) | **1, 2, 4, 8, 16, 32** | control 2 -> v1.1 = the added points alone |
+
+Control 1 and control 2 are computed by re-deriving the gap per kernel from the probe's own recorded
+`kernels` / `kernels_all` and the measured span, which the S2 probe stores for every window, so no extra
+GPU time is needed to produce them. Each version's pick is measured at every pair where it differs from
+the others, and every pick is run a second time whether or not it is in the 3% group, so all four
+regrets rest on two runs. Controls are reported as context, with no acceptance threshold; **v1.1 carries
+the threshold below.**
 
 | Model | Pair | GPU | v1 pick | Predicted | Across GPUs |
 |---|---|---|---|---|---|

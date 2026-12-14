@@ -70,9 +70,14 @@ def pool_from_probe(inter):
     return None, None
 
 
-def from_probes(folder):
+def from_probes(folder, expect_slices=None):
     """The constants set of one box: CPU numbers + slices {GB: primitive fits} + the CPU clock and the
-    thread pool when the folder has probe_cpu_interactions.json."""
+    thread pool when the folder has probe_cpu_interactions.json.
+
+    expect_slices: the slice sizes the box is supposed to have (SXM4_SLICES / PCIE_SLICES). A missing
+    one RAISES, because composing without it does not fail here -- it fails later inside the graph with
+    a bare KeyError on a primitive (2026-12-13 review). Omitted, only the slices present are checked,
+    which cannot catch a missing slice; pass it on any path whose picks get measured."""
     folder = os.path.expanduser(folder)
     cpu = json.load(open(f"{folder}/constants_cpu.json"))
     mig = json.load(open(f"{folder}/constants_mig.json"))
@@ -89,6 +94,12 @@ def from_probes(folder):
         out["launch_harness"] = dict(h["methods"], kernels_per_layer=h["kernels_per_layer"], layers=h["layers"])
     out["slices"] = {s["gb"]: slice_set(s) for s in sorted(mig, key=lambda s: -s["gb"])}
     out["source"] = folder
+    missing = [gb for gb in (expect_slices or ()) if gb not in out["slices"]]
+    if missing:  # a warning here becomes a KeyError deep in the graph: stop instead
+        raise SystemExit(f"{folder}: probe set has slices {sorted(out['slices'])}, missing "
+                         f"{missing} of the expected {list(expect_slices)}; nothing composed")
+    for w in gap_count_problems(out, expect_slices=expect_slices):  # every loader, not just main()
+        print(f"  WARNING {folder}: {w}")
     return out
 
 
@@ -103,9 +114,73 @@ def slice_set(s):
         out["concurrency"] = s["concurrency"]
     if "boundary_gap" in s:  # the GPU's idle gap between kernels (probe v7 on); raw windows stay in the probe JSON
         out["boundary_gap"] = {mb: {k: v for k, v in r.items() if k != "windows"} for mb, r in s["boundary_gap"]["by_mb"].items()}
+        out["boundary_gap_layers"] = s["boundary_gap"].get("layers")  # the stack's layer count: the gap's per-layer divisor
     for k, pts in s.items():
         if k.endswith("_points"):
             out[k] = [{kk: vv for kk, vv in p.items() if kk not in POINT_DROP} for p in pts]
+    return out
+
+
+GAP_STACK_SHAPE = dict(H=4096, I=11008, heads=32, kv=32, hd=128, L=32)  # measure_common.gap_layer_set's shapes
+GAP_EXPECT_MB = (1, 2, 4, 8, 16, 32)  # the microbatch sizes S2's probe measures (measure_common CONFIG gap_mb)
+SXM4_SLICES = (40, 20, 10)  # mig-s-1's MIG layout, one rank per slice + rank 3 sharing the 10GB
+PCIE_SLICES = (20, 10, 5)   # the A100-PCIE-40GB layout
+
+
+def gap_stack_ops():
+    """Compute kernels in one layer of the gap probe's stack, as layer_ops counts them -- the number
+    graph_placement multiplies the gap by. Decode (one token), so ctx only sets shapes, not the count."""
+    return len(layer_ops.layer_ops_from_shape(GAP_STACK_SHAPE, 1, 320))
+
+
+def gap_count_problems(consts, ops_layer=None, expect_mb=GAP_EXPECT_MB, expect_slices=None):
+    """Why a probe set's kernel-boundary gap would be scaled wrong or incomplete, [] = fine.
+
+    graph_placement charges `gap x kernels_per_layer` per layer, where kernels_per_layer comes from
+    layer_ops.layer_us for the model being placed -- NOT from consts["kernels_per_layer"], which the
+    graph uses only for CPU launch. So the gap must be per COMPUTE kernel, counted the way layer_ops
+    counts. Until 2026-12-13 boundary_gap divided by the count including Memcpy/Memset, a different
+    convention at each microbatch size.
+
+    Checks, all of them always (a check that needs an argument the normal loader cannot pass is a check
+    that never runs -- that was the 2026-12-13 review's finding):
+      - the set predates the count fix (no kernels_all)
+      - no layer count to divide by
+      - the measured compute count per layer disagrees with the op list's (ops_layer, default
+        gap_stack_ops(): the probe's own stack shape, so from_probes can check it too)
+      - a slice has no boundary_gap at all, or the set is missing a slice in expect_slices
+      - a microbatch size in expect_mb was not measured
+    expect_mb=() or expect_slices=None switches off that coverage check (a set measured with another
+    probe config is incomplete, not wrong)."""
+    out = []
+    ops_layer = gap_stack_ops() if ops_layer is None else ops_layer
+    for gb in sorted(expect_slices or ()):
+        if gb not in consts["slices"]:
+            out.append(f"{gb}GB: slice missing from the set entirely")
+    for gb, p in consts["slices"].items():
+        gap = p.get("boundary_gap") or {}
+        if not gap:
+            out.append(f"{gb}GB: no boundary_gap measured (probe before v7), so this slice's gap term "
+                       f"cannot be composed")
+            continue
+        missing = [m for m in expect_mb if str(m) not in gap]
+        if missing:
+            out.append(f"{gb}GB: microbatch {', '.join(str(m) for m in missing)} not measured, so the "
+                       f"gap there is extrapolated from the points that were")
+        layers = p.get("boundary_gap_layers")
+        for mb, r in sorted(gap.items(), key=lambda kv: int(kv[0])):
+            if "kernels_all" not in r:
+                out.append(f"{gb}GB mb {mb}: gap measured before the 2026-12-13 count fix (divided by the "
+                           f"count incl. copies); not comparable with a newer probe")
+                continue
+            if not layers:
+                out.append(f"{gb}GB mb {mb}: probe recorded no layer count, so the gap's per-layer "
+                           f"divisor cannot be checked")
+            elif abs(r.get("kernels", 0) / layers - ops_layer) > 0.5:
+                out.append(f"{gb}GB mb {mb}: probe counted {r.get('kernels', 0) / layers:.1f} compute "
+                           f"kernels per layer, the op list has {ops_layer}: the gap term is scaled wrong"
+                           + (f" (kernels seen: {', '.join(list(r['kernel_names'])[:4])})"
+                              if r.get("kernel_names") else ""))
     return out
 
 
@@ -166,6 +241,8 @@ def main():
         gaps = {gb: {mb: round(r["gap_queued_us_per_kernel"], 2) for mb, r in p["boundary_gap"].items()}
                 for gb, p in consts["slices"].items() if "boundary_gap" in p}
         print("  kernel-boundary gap, us per kernel (queued): " + (str(gaps) if gaps else "not measured (before probe v7)"))
+        for w in gap_count_problems(consts, expect_slices=sorted(consts['slices'])):
+            print(f"  WARNING {w}")
         if "launch_harness" in consts:
             print("  launch as the harness issues it: " + ", ".join(
                 f"{k} {v['us_per_kernel']:.2f} us/kernel" for k, v in consts["launch_harness"].items() if isinstance(v, dict)))

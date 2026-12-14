@@ -7,6 +7,7 @@ except s_study.sh's thread check, which runs the venv's CPU torch.
 """
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -551,8 +552,20 @@ class Study(unittest.TestCase):
 
     def test_arguments(self):
         self.assertEqual(self.run_study()[0], 2)
-        self.assertEqual(self.run_study("stageC")[0], 2)
+        self.assertEqual(self.run_study("stageZ")[0], 2)  # was "stageC", a real stage since 2026-12-14
         self.assertEqual(self.run_study("stageA", "smoke")[0], 2)
+
+    def test_every_stage_the_usage_lists_is_accepted(self):
+        """The argument parser and the stage->module case are two separate lists in s_study.sh. A stage
+        added to one and not the other dies with "unknown argument" at run time -- which is what
+        happened to freshpair/stageC on 2026-12-14, caught by a dry run. Keep them in step."""
+        usage = (ROOT / "s_study.sh").read_text()
+        listed = [x.strip() for x in re.search(r"name a stage: ([^\"]+)", usage).group(1).split("|")]
+        self.assertIn("freshpair", listed)
+        for stage in listed:
+            code, out = self.run_study(stage, "--dry-run")
+            self.assertNotIn("unknown argument", out, f"{stage} is not in the argument parser's list")
+            self.assertNotEqual(code, 2, f"{stage} rejected as an argument: {out}")
 
     def test_dry_run_touches_nothing(self):
         code, out = self.run_study("stageA", "--dry-run")
@@ -564,9 +577,26 @@ class Study(unittest.TestCase):
         self.assertFalse((self.repo / "investigation_runs.txt").exists())
 
     def test_stage_b_without_its_module_stops(self):
-        code, out = self.run_study("stageB", "--dry-run")
+        """stage B must refuse to start when its split list is not importable, instead of running the
+        wrong splits on leased GPU time (s_study.sh's "split module ... does not load" check).
+
+        PYTHONPATH must point at the fake repo ALONE: with the real repo on it the real
+        s1_stageB_split_order.py is found, the guard never fires and this test passes vacuously --
+        which is how it came to fail once that module was added to the repo (fixed 2026-12-13)."""
+        self.assertFalse((self.repo / "s1_stageB_split_order.py").exists(),
+                         "the fake repo must not have the module, or there is nothing to guard")
+        code, out = self.run_study("stageB", "--dry-run", PYTHONPATH=str(self.repo))
         self.assertEqual(code, 1, out)
         self.assertIn("s1_stageB_split_order does not load", out)
+
+    def test_stage_b_with_its_module_passes_the_check(self):
+        """The other side of the guard: with the module importable the check does not stop the run.
+        The fake repo comes first on PYTHONPATH, the real one behind it for the planner's own imports
+        (experiment_config and friends), so this exercises the check without a half-built repo."""
+        shutil.copy(ROOT / "s1_stageB_split_order.py", self.repo)
+        code, out = self.run_study("stageB", "--dry-run", PYTHONPATH=f"{self.repo}:{ROOT}")
+        self.assertNotIn("does not load", out)
+        self.assertEqual(code, 0, out)
 
     def test_stop_at_in_the_past_stops_first(self):
         code, out = self.run_study("stageA", "--stop-at", "2020-01-01 00:00")

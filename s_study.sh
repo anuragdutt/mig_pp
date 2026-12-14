@@ -12,6 +12,16 @@
 #   ./s_study.sh smoke    one tiny config per lane (the front-loaded split, >= 1 layer per rank) + verdict
 #   ./s_study.sh stageA   S1 stage A: s1_stageA_split_order.py (~11-12 h per lane)
 #   ./s_study.sh stageB   S1 stage B: s1_stageB_split_order.py (written at the Sunday handoff)
+#   ./s_study.sh freshpair  S2: Qwen2.5-14B's 6 fresh pairs, s2_freshpair_split_order.py (s2_lists.py
+#                         writes it; rebuild with --picks after the S2 probe or only v1 is measured)
+#   ./s_study.sh run1     S2: GPU 2 runs Qwen's fresh pairs while GPUs 0/1/3 run as much of
+#                         their stage C as fits in the same time, s2_run1_split_order.py
+#   ./s_study.sh run2     S2: the rest of stage C; GPU 2 takes the confirmation first,
+#                         s2_run2_split_order.py (s2_combined_lists.py writes both)
+#   ./s_study.sh confirm  S2: second run of the fresh pairs, s2_confirm_split_order.py
+#                         (s2_confirm_lists.py writes it on the box from the freshpair export;
+#                         SCORING.md requires it or the fresh-pair regrets rest on one run)
+#   ./s_study.sh stageC   S2: second run of S1's 3% group, s1_stageC_split_order.py
 #   options: --dry-run                  the planner's check and the plan; nothing is touched
 #            --stop-at 'YYYY-MM-DD HH:MM'  US Eastern time: stop the lanes then (`run_parallel.sh
 #                                       stop`), whatever is left; the box clock is UTC
@@ -45,13 +55,13 @@ THREADS=1
 STAGE="" DRY=0 STOP_AT=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        probes | smoke | stageA | stageB | repeat)
+        probes | smoke | stageA | stageB | repeat | freshpair | run1 | run2 | confirm | stageC)
             [ -z "$STAGE" ] || { echo "s_study.sh: two stages ('$STAGE', '$1')" >&2; exit 2; }
             STAGE="$1" ;;
         --dry-run) DRY=1 ;;
         --stop-at) [ $# -ge 2 ] || { echo "s_study.sh: --stop-at needs 'YYYY-MM-DD HH:MM'" >&2; exit 2; }
             STOP_AT="$2"; shift ;;
-        *) echo "s_study.sh: unknown argument '$1' (probes | smoke | stageA | stageB | repeat, --dry-run, --stop-at)" >&2; exit 2 ;;
+        *) echo "s_study.sh: unknown argument '$1' (probes | smoke | stageA | stageB | repeat | freshpair | run1 | run2 | confirm | stageC, --dry-run, --stop-at)" >&2; exit 2 ;;
     esac
     shift
 done
@@ -61,7 +71,12 @@ case "$STAGE" in
     stageA) MODULE="s1_stageA_split_order"; SMOKE=0; RP_CMD=start ;;
     stageB) MODULE="s1_stageB_split_order"; SMOKE=0; RP_CMD=start ;;
     repeat) MODULE="s1_repeat_split_order"; SMOKE=0; RP_CMD=start ;;  # picks + measured bests again (11/30)
-    *) echo "s_study.sh: name a stage: probes | smoke | stageA | stageB | repeat" >&2; exit 2 ;;
+    freshpair) MODULE="s2_freshpair_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: Qwen-14B's 6 fresh pairs (12/14)
+    run1) MODULE="s2_run1_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: GPU 2 fresh pairs + the others' stage C share
+    run2) MODULE="s2_run2_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: the rest of stage C (GPU 2: confirmation first)
+    confirm) MODULE="s2_confirm_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: second run of the fresh pairs (SCORING.md)
+    stageC) MODULE="s1_stageC_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: second run of S1's 3% group
+    *) echo "s_study.sh: name a stage: probes | smoke | stageA | stageB | repeat | freshpair | run1 | run2 | confirm | stageC" >&2; exit 2 ;;
 esac
 export S_SPLIT_MODULE="$MODULE" S_SMOKE="$SMOKE" OMP_NUM_THREADS="$THREADS"
 RUNS_DIR="${MIG_PARALLEL_RUNS_DIR:-$REPO/runs}"
@@ -171,6 +186,13 @@ print(len(m.LANES), sum(len(s) for k in m.LANES for s in m.ALL[k].values()))' "$
     || die "split module $MODULE does not load: $(echo "$out" | tail -1)"
 NGPU=${out%% *}
 NSPLITS=${out##* }
+# The combined module is a snapshot of two others. Rebuilding the fresh-pair list after the probe
+# (which is the point of the probe) leaves it carrying the pre-probe list, and every other check
+# still passes because the snapshot is internally consistent. Refuse rather than measure it.
+if [ "$STAGE" = run1 ] || [ "$STAGE" = run2 ]; then
+    out=$("$PYTHON" s2_combined_lists.py --check 2>&1)         || die "$(echo "$out" | head -5)"
+    say "$out"
+fi
 if [ -n "$STOP_AT" ]; then
     out=$("$PYTHON" -c 'import sys, datetime as dt, zoneinfo
 t = dt.datetime.strptime(sys.argv[1], "%Y-%m-%d %H:%M").replace(tzinfo=zoneinfo.ZoneInfo("America/New_York"))

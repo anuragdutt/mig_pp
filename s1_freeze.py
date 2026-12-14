@@ -134,7 +134,8 @@ def main(config=None):
     mod = importlib.import_module(c["stage_a_module"])
     sets = []
     for gpu in range(len(mod.LANE_JOBS)):
-        s = probe_constants.from_probes(os.path.join(root, f"probes_s1_gpu{gpu}"))
+        s = probe_constants.from_probes(os.path.join(root, f"probes_s1_gpu{gpu}"),
+                                        expect_slices=probe_constants.SXM4_SLICES)
         sets.append(s)
         if c["write_sets"]:
             probe_constants.save(s, os.path.join(c["sets_dir"], f"mig-s-1-gpu{gpu}.json"))

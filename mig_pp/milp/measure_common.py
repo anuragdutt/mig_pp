@@ -13,6 +13,7 @@ test/intra-gpu-setup-2-A100-40gb. Kernel times are torch.profiler's summed kerne
 so CPU launch gaps are out. Needs torch, numpy and transformers (the box's venv). No sudo.
 """
 
+import collections
 import os
 import statistics
 import sys
@@ -578,7 +579,26 @@ def boundary_gap(c):
                   reaches it (a sleep kernel holds the GPU while the CPU launches): GPU-side gaps only
       span_live_us    the span launched live, the GPU idle at the start (CPU launch can starve the GPU,
                   as in a pipeline rank that waited on a receive)
-    gap per kernel = (span - kernel_us) / kernels. Median of c["gap_windows"] windows."""
+    gap per kernel = (span - kernel_us) / compute kernels. Median of c["gap_windows"] windows.
+
+    Two kernel counts are recorded, because they differ and the ILP needs the first (fixed 2026-12-13,
+    before S2; the gap was divided by `kernels_all` while graph_placement multiplies it by the layer's
+    compute-kernel count from layer_ops.layer_us -- per model and shape, not the `kernels_per_layer`
+    constant, which the graph uses only for CPU launch):
+      kernels      compute kernels only (copies=False): the convention layer_ops counts in
+      kernels_all  the same stack counting Memcpy/Memset too, kept for the record
+    Both come from ONE profiled run (copies=True, detail=True), so the two counts can never describe
+    two different kernel choices.
+    The two counts differ, and differ by a different amount at each microbatch size, so dividing by
+    kernels_all made the per-kernel rate carry a different convention at each point.
+    `kernel_names` records which compute kernels ran, because the count depends on which kernels CUDA
+    picks: in the S1 validation traces (all 4 GPUs, decode ctx 320) a layer launches 41 kernels at
+    microbatch 1 on the 40GB and 20GB slices and 40 at microbatch 8 and 32, because at microbatch 1
+    flash attention takes its split-KV path -- flash_fwd_splitkv_kernel AND
+    flash_fwd_splitkv_combine_kernel, two kernels where layer_ops models one. (So layer_ops under-counts
+    attention by one there; that is a composition finding, tracked separately, not fixed here.)
+    `kernel_us` keeps counting copies (it is subtracted from the span, so a layer's internal copies stay
+    out of the gap); only the divisor is the compute-kernel count."""
     out = {}
     warm_gpu(c["warm_s"])
     e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
@@ -599,10 +619,17 @@ def boundary_gap(c):
             launch_s = time.perf_counter() - t0
             torch.cuda.synchronize()
             sleep_cycles = int(max(3 * launch_s, 0.005) * 1410e6)  # SM cycles at ~1410 MHz
-            rows = []
+            rows, names = [], None
             for _ in range(c["gap_windows"]):
                 warm_gpu(0.2)
-                count, kus = kernels(stack, copies=True)
+                # ONE profiled run gives both counts: copies=True keeps Memcpy/Memset, and the compute
+                # count is that list without them. Two runs could profile two different kernel choices
+                # (flash attention switches to its split-KV path at small microbatch sizes).
+                count_all, kus, named_all = kernels(stack, copies=True, detail=True)
+                named = [(n, us) for n, us in named_all if not n.startswith(("Memcpy", "Memset"))]
+                count = len(named)  # the divisor: compute kernels, as layer_ops counts them
+                if names is None:  # one window is enough: the stack is identical in every window
+                    names = named
                 torch.cuda.synchronize()
                 torch.cuda._sleep(sleep_cycles)
                 e0.record()
@@ -620,22 +647,34 @@ def boundary_gap(c):
                 launch_live = (time.perf_counter() - t0) * 1e6
                 torch.cuda.synchronize()
                 span_l = e0.elapsed_time(e1) * 1000
-                rows.append(dict(kernels=count, kernel_us=kus, span_queued_us=span_q, span_live_us=span_l,
-                                 launch_live_us=launch_live, queued_ok=queued_ok))
-        med = {k: statistics.median(r[k] for r in rows) for k in ("kernels", "kernel_us", "span_queued_us",
-                                                                  "span_live_us", "launch_live_us")}
+                rows.append(dict(kernels=count, kernels_all=count_all, kernel_us=kus, span_queued_us=span_q,
+                                 span_live_us=span_l, launch_live_us=launch_live, queued_ok=queued_ok))
+        med = {k: statistics.median(r[k] for r in rows) for k in ("kernels", "kernels_all", "kernel_us",
+                                                                  "span_queued_us", "span_live_us", "launch_live_us")}
         med["gap_queued_us_per_kernel"] = (med["span_queued_us"] - med["kernel_us"]) / med["kernels"]
         med["gap_live_us_per_kernel"] = (med["span_live_us"] - med["kernel_us"]) / med["kernels"]
         med["queued_ok"] = all(r["queued_ok"] for r in rows)
         med["windows"] = rows
+        # what the compute kernels are, so the count can be explained instead of guessed: every distinct
+        # name with how many times it ran in the whole stack, and the count per layer it works out to
+        tally = collections.Counter(n for n, _ in names)
+        med["kernel_names"] = dict(sorted(tally.items(), key=lambda kv: -kv[1]))
+        med["kernels_per_layer_measured"] = len(names) / c["gap_layers"]
         out[str(mb)] = med
-        print(f"  gap mb {mb:2d}: {med['kernels']:.0f} kernels, kernel sum {med['kernel_us']:.0f} us, span queued "
+        print(f"  gap mb {mb:2d}: {med['kernels']:.0f} compute kernels ({med['kernels_all']:.0f} with copies, "
+              f"{med['kernels'] / c['gap_layers']:.1f}/layer), kernel sum {med['kernel_us']:.0f} us, span queued "
               f"{med['span_queued_us']:.0f} us ({med['gap_queued_us_per_kernel']:.2f} us/kernel"
               f"{'' if med['queued_ok'] else ', NOT fully queued'}), live {med['span_live_us']:.0f} us "
               f"({med['gap_live_us_per_kernel']:.2f} us/kernel; CPU launch {med['launch_live_us']:.0f} us)", flush=True)
+        print(f"    kernels per layer {med['kernels_per_layer_measured']:.2f}, {len(tally)} distinct: "
+              + ", ".join(f"{n.split('(')[0][:44]} x{k / c['gap_layers']:.2f}" for n, k in
+                          list(med["kernel_names"].items())[:12]), flush=True)
         del sets
     return dict(by_mb=out, layers=c["gap_layers"], ctx=c["gap_ctx"], sm_clock_mhz=sm_clock_mhz(),
-                timing="span = CUDA events around the stack; kernel_us = profiler kernel durations (incl. memcpy)")
+                timing="span = CUDA events around the stack; kernel_us = profiler kernel durations (incl. memcpy); "
+                       "gap per kernel divides by the COMPUTE kernel count (kernels), the convention "
+                       "layer_ops counts in; kernels_all counts Memcpy/Memset too; kernel_names = the "
+                       "compute kernels by name, counted over the whole stack (one window; identical across them)")
 
 
 class CpuFreqSampler:
@@ -1177,7 +1216,7 @@ PRIMITIVE_CONFIG = dict(
     load_warm_s=5.0,  # seconds the loaders run before the loaded windows
     # probe v7
     gemm_bias_shapes=[(3584, 3584), (512, 3584)],  # GEMMs with a bias: Qwen2.5-7B's q and k / v projections
-    gap_mb=[1, 8, 32],  # boundary_gap(): microbatch sizes
+    gap_mb=[1, 2, 4, 8, 16, 32],  # boundary_gap(): microbatch sizes (2, 4, 16 added for S2 v1.1; SCORING.md)
     gap_ctx=320,  # boundary_gap(): cached tokens
     gap_layers=8,  # boundary_gap(): generic decode layers per stack
     gap_windows=5,  # boundary_gap(): windows per microbatch size (median kept)
