@@ -119,7 +119,16 @@ def list_for_pair(pair, splits, extra):
             add(s, "3% group")
 
     keep = [s for s in chosen if len(splits[s]) < 2]  # already twice measured: no third run
-    return [(parse_split(s), why[s]) for s in keep], len(chosen) - len(keep), missing
+    out = [(parse_split(s), why[s]) for s in keep]
+    # v1.2's one-layer moves that run 1 did not measure (s2_lists.py leaves them to run 2): without
+    # them v1.2's regret would be taken against a list built around v1's picks. First run, after the
+    # confirmations.
+    v12 = extra.get("v12", {}).get(f"{pair[0]},{pair[1]}")
+    if v12:
+        mm = s2_lists.ml.MemoryModel(s2_lists.ml.REFERENCE_SHAPES[s2_lists.MODEL], s2_lists.SEQ_LEN, s2_lists.MAX_NEW)
+        out += [(list(n), "v1.2 move") for n in s2_lists.neighbours(v12)
+                if n not in key_of and s2_lists.fits(n, *pair, mm)]
+    return out, len(chosen) - len(keep), missing
 
 
 def build(data, extra):

@@ -345,12 +345,21 @@ class PipelineLaunch(unittest.TestCase):
 
 
 class OptionalVersion(unittest.TestCase):
-    def test_v12_pick_and_its_moves_join_the_list(self):
-        pair, v12 = (24, 2), [26, 13, 6, 3]
-        got, _ = s2_lists.list_for_pair(*pair, {"v12": {"24,2": v12}})
-        got = [tuple(s) for s, _ in got]
-        self.assertIn(tuple(v12), got)
-        self.assertIn((25, 14, 6, 3), got)
+    """v1.2's pick runs in run 1; its one-layer moves wait for run 2 (run 1 must end before 1 am)."""
+    PAIR, V12, MOVE = (24, 2), (26, 13, 6, 3), (27, 12, 6, 3)
+
+    def test_run_1_takes_the_pick_not_its_moves(self):
+        got = [tuple(s) for s, _ in s2_lists.list_for_pair(*self.PAIR, {"v12": {"24,2": list(self.V12)}})[0]]
+        self.assertIn(self.V12, got)
+        self.assertNotIn(self.MOVE, got)
+
+    def test_the_confirmation_adds_the_unmeasured_moves(self):
+        run1 = [tuple(s) for s, _ in s2_lists.list_for_pair(*self.PAIR, {"v12": {"24,2": list(self.V12)}})[0]]
+        splits = {str(list(s)): [100.0 + i * 10] for i, s in enumerate(run1)}
+        got, _, _ = sc.list_for_pair(self.PAIR, splits, {"v12": {"24,2": list(self.V12)}})
+        moves = [tuple(s) for s, tag in got if tag == "v1.2 move"]
+        self.assertIn(self.MOVE, moves)
+        self.assertFalse(set(moves) & set(run1))  # nothing run 1 measured is called a new move
 
 
 if __name__ == "__main__":

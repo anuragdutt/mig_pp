@@ -934,3 +934,83 @@ probe. No scale factor, nothing chosen by score.
 moves join each pair's list. Picks are computed and committed before `run1` starts. Acceptance is v1.1's
 Qwen criterion: >= 4 / 6 in the 2% group and worst regret <= 3%. All five versions are reported whatever
 the outcome, with v1.2 described as developed on S1 and tested blind on pairs no box had measured.
+
+### Amendment to v1.2: the gap is the GPU's own (written Mon 2026-12-14 6:30 pm EST, before any launch-stage or fresh-pair data was read)
+
+**v1.2 = v1.1 + two changes:** (1) `launch_us` measured inside the pipeline, as above; (2)
+`gap_mode="queued"` instead of `"live"`. No new measurement: the probe records both. The text above
+described (1) alone; that version is not scored.
+
+**Why, from the code and the probe.** The graph already makes a microbatch wait for its launches
+(F >= A + Lc). The live gap is the idle time of a stack launched onto an idle GPU, so where the CPU is
+barely ahead of the GPU it contains the wait for launches too, and launch is charged twice. On the 40GB
+slice at mb 1 / 2 the live span (6,457 / 6,125 us) is just the launch time (6,257 / 5,920) plus ~200 us.
+The queued gap (every launch queued before the GPU starts) is the GPU's own idle time.
+
+**Check on S1 without the ILP's picks.** Time per extra microbatch = (latency at batch 64 - at batch 32) /
+(513 steps x extra microbatches), same split and mb. Where one rank is clearly the slowest, that is its time per
+microbatch. Predicted GPU time against it, median error:
+
+| mb 2 | Qwen2.5-14B | Vicuna-13B | Llama-2-13B |
+|---|---|---|---|
+| rank 0 (40GB), live | +6.9% | +6.0% | +6.6% |
+| rank 0 (40GB), queued | -2.3% | -2.3% | -2.0% |
+| ranks 1-3, live | -0.8 to +0.2% | -0.2 to +0.3% | -0.3 to +0.2% |
+| ranks 1-3, queued | -1.6 to -1.2% | -1.2 to -0.6% | -1.8 to -0.4% |
+
+For Qwen2.5-14B the probe's launch time alone is 4.4% above rank 0's measured time per microbatch, which is
+impossible if it were right: the probe's `launch_us` is too high on mig-s-1 as well.
+
+**S1 (development, not a result)**, v1's probe sets, queued gap, pass / fail / pick not measured:
+
+| `launch_us` x | Vicuna-13B | Llama-2-13B | Qwen2.5-14B | Mistral-Small-24B |
+|---|---|---|---|---|
+| 1.00 | 13/0/1 | 13/0/1 | 1/8/5 | 13/0/1 |
+| 0.95 | 13/0/1 | 13/0/1 | 7/5/2 | 13/0/1 |
+| 0.92 | 14/0/0 | 14/0/0 | 11/0/3 | 13/0/1 |
+| 0.89 | 14/0/0 | 14/0/0 | 11/0/3 | 12/0/2 |
+| 0.86 | 14/0/0 | 14/0/0 | 12/0/2 | 11/0/3 |
+
+Both changes are needed: queued alone makes Qwen2.5-14B worse.
+
+**PCIe, data not used to find this** (mig5 probe set, queued gap, launch 17.25 us per kernel = the
+pipeline value from run 10 on mig1, Vicuna-7B; also post hoc): Qwen2.5-7B 9/9, worst 0.63% (v1 8/9, 2.16%);
+Mistral-7B 9/9, worst 1.91% (v1 8/9, 2.62%); Llama-2-7B 8/8 pairs so far, worst 1.80% (v1 8/8, 1.07%).
+The frozen v1 results for those models stay the headline.
+
+**Run order.** v1.2's picks run in run 1. Its one-layer moves that run 1 does not hold run in run 2, after
+the confirmations (one run each), so run 1 ends before the manual handoff.
+
+### v1.2 frozen (Mon 2026-12-14 6:40 pm EST, before run 1 started)
+
+Launch stage: 8/8 jobs ok. Pipeline launch, Vicuna-13B (16,4), us per kernel against the CPU probe:
+GPU 0 19.39 (x0.891), GPU 1 19.44 (x0.907), **GPU 2 19.38 (x0.898)**, GPU 3 19.30 (x0.905). Check only:
+Llama-2-13B 19.35, Qwen2.5-14B 19.72, Mistral-Small-24B 19.69, so it varies by about 2% between models.
+The amendment above was written and staged at 6:29 pm, before this data reached the Mac at about 6:37 pm;
+it was committed together with this section.
+
+| Fresh pair | (24,8) | (48,16) | (24,4) | (48,8) | (24,2) | (48,4) |
+|---|---|---|---|---|---|---|
+| v1.2 pick, GPU 2 | [34, 9, 4, 1] | [32, 11, 4, 1] | [26, 14, 6, 2] | [28, 14, 5, 1] | [24, 13, 7, 4] | [24, 13, 7, 4] |
+
+S1 with the measured values (development, not a result), S2 probe sets, pass / fail / pick not measured:
+
+| Version | Qwen2.5-14B | Vicuna-13B | Llama-2-13B | Mistral-Small-24B | All |
+|---|---|---|---|---|---|
+| v1 (S1 probe sets) | 4/10/0 | 13/1/0 | 14/0/0 | 14/0/0 | 45/11/0 |
+| v1.1 | 4/10/0 | 12/1/1 | 11/2/1 | 14/0/0 | 41/13/2 |
+| v1.2 | 11/0/3 | 14/0/0 | 14/0/0 | 12/0/2 | 51/0/5 |
+
+### The full 24-pair test is back (Mon 2026-12-14 ~7 pm EST, before any fresh-pair measurement)
+
+The reduced Qwen2.5-14B-only plan is replaced by the original one: the 24 fresh pairs of all 4 models,
+because v1.2 changes the ILP for every model. All versions' picks on all 24 pairs are frozen in
+`s2_fresh24_split_order.py` (`PICKS`), each on the probe set and launch value of the GPU the pair runs on;
+the v1 picks reproduce the table above at all 24.
+
+- **v1.2 acceptance, the same two criteria as v1.1:** overall >= 19 / 24 in the 2% group, median <= 1%,
+  worst <= 3%; and Qwen2.5-14B alone >= 4 / 6 with worst <= 3%. v1.1 is again scored on both.
+- Run 1 (`s_study.sh fresh24`): 23 pairs, every version's pick, the GPipe v1 pick, the one-layer moves of
+  v1's pick, memory 4:2:1:1. Mistral-Small-24B (24,2) runs at the start of run 2 (time).
+- Run 2: second runs of every pick and the 3% group, then the one-layer moves of the v1.1 / v1.2 picks that
+  run 1 does not hold, then S1 pairs' unmeasured splits, then S1 repeats as time allows.

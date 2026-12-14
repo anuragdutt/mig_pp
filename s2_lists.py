@@ -119,8 +119,8 @@ def list_for_pair(batch, mb, extra_picks):
         p = extra_picks.get(name, {}).get(f"{batch},{mb}")
         if p:
             add(p, name, picks)
-            if name in ("v11", "v12"):
-                bases.append(p)
+            if name == "v11":  # v1.2's one-layer moves run in run 2 (s2_confirm_lists.py): here they
+                bases.append(p)  # would take run 1 from ~5.4 h to ~8 h, past the manual handoff
     add(GPIPE[(batch, mb)], "gpipe", picks)
 
     nbrs = []
@@ -148,7 +148,7 @@ def write_module(lists, path, extra_picks):
         f.write('"""S2 Qwen2.5-14B fresh-pair splits, written by s2_lists.py (%s).\n\n'
                 "The 6 pairs of the sealed S2 pre-registration (SCORING.md), which no box has measured.\n"
                 "Per pair: every version's pick, the GPipe pick, the one-layer moves and rank 2<->3 swap\n"
-                "of the v1, v1.1 and v1.2 picks, and memory 4:2:1:1 -- memory-filtered at that pair.\n"
+                "of the v1 and v1.1 picks, and memory 4:2:1:1 -- memory-filtered at that pair.\n"
                 'Lane assignment: the 6 pairs spread over the 4 GPUs so no lane carries them all."""\n\n'
                 % have)
         # one entry per GPU lane: s1_config builds len(LANES) lanes (see LANE_JOBS above)

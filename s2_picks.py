@@ -85,20 +85,20 @@ def regap(consts, divisor, keep_mb):
     return out
 
 
-def config_for(consts, model):
+def config_for(consts, model, gap_mode="live"):
     """v1's frozen configuration (SCORING.md), on whichever probe set is passed in."""
     c = {k: v for k, v in consts.items() if not k.startswith(("recv_copy_pool", "pool_"))}  # 1 thread: no pool
-    c["gap_mode"] = "live"
+    c["gap_mode"] = gap_mode
     return dict(model=model, slice_gb=SLICE_GB, card="A100-80GB", seq_len=s2_lists.SEQ_LEN,
                 max_new_tokens=s2_lists.MAX_NEW, samples=8, min_last_rank_layers=1, clock="fast",
                 constants=c)
 
 
-def picks_for(consts, model, pairs):
+def picks_for(consts, model, pairs, gap_mode="live"):
     """{"24,8": [33, 10, 4, 1], ...} -- the keys s2_lists.py --picks expects."""
     out = {}
     for b, mb in pairs:
-        cfg = config_for(consts, model)
+        cfg = config_for(consts, model, gap_mode)
         split, _ = g.optimize_placement(cfg, b, mb)
         out[f"{b},{mb}"] = [int(x) for x in split]
     return out
@@ -141,7 +141,7 @@ def main():
                                                     "(GPU 2: probes_s2_gpu2)")
     ap.add_argument("--out", default=os.path.join(HERE, "picks.json"))
     ap.add_argument("--launch-run", help="run directory of `s_study.sh launch`: adds v1.2 (v1.1 with "
-                                         "launch_us measured inside the pipeline)")
+                                         "launch_us measured inside the pipeline and the queued gap)")
     ap.add_argument("--gpu", type=int, default=2, help="the GPU the pairs run on (default 2)")
     a = ap.parse_args()
 
@@ -158,7 +158,9 @@ def main():
         print(f"v1.2 launch: {us:.2f} us per kernel in the pipeline (probe {c['launch_us']:.2f}, "
               f"ratio {us / c['launch_us']:.3f}); ms per layer by rank {ranks}")
         c["launch_us"] = us
-        out["v12"] = picks_for(c, model, pairs)
+        # "queued" = the GPU's own gap. The live gap also holds the wait for the CPU's launches, which the
+        # graph already charges through Lc, so on the 40GB slice launch was counted twice.
+        out["v12"] = picks_for(c, model, pairs, gap_mode="queued")
 
     bad = check(out, model, pairs)
     if bad:
