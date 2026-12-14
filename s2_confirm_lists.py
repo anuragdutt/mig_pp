@@ -86,7 +86,7 @@ def every_pick(pair, extra):
     out = [(s2_lists.V1[pair], "v1")]
     if pair in s2_lists.V1_GPU_VARIANT:
         out.append((s2_lists.V1_GPU_VARIANT[pair], "v1 (other GPUs)"))
-    for name in ("control1", "control2", "v11"):
+    for name in s2_lists.VERSIONS + s2_lists.OPTIONAL:
         p = extra.get(name, {}).get(f"{pair[0]},{pair[1]}")
         if p:
             out.append((p, name))
@@ -169,11 +169,12 @@ def main():
     # the confirmation from 28 configs to 23 without a word, leaving v1.1's regret on one run
     # (review 2026-12-14). Run 2 is the last chance to measure these, so refuse instead.
     if a.picks:
-        missing = [f"{v} {b},{mb}" for v in ("control1", "control2", "v11")
+        need = s2_lists.VERSIONS + tuple(v for v in s2_lists.OPTIONAL if v in extra)
+        missing = [f"{v} {b},{mb}" for v in need
                    for b, mb in s2_lists.PAIRS if not extra.get(v, {}).get(f"{b},{mb}")]
         if missing:
             raise SystemExit("--picks is incomplete, refusing to build a confirmation that would "
-                             f"leave versions on one run:\n  missing {len(missing)} of 18: "
+                             f"leave versions on one run:\n  missing {len(missing)} of {len(need) * len(s2_lists.PAIRS)}: "
                              + ", ".join(missing)
                              + "\n\npass the same picks.json the first run was built with")
     else:

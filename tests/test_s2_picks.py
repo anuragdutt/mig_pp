@@ -316,5 +316,42 @@ class Confirm(unittest.TestCase):
         return out
 
 
+@unittest.skipIf(s2_picks is None, "needs PuLP")
+class PipelineLaunch(unittest.TestCase):
+    """v1.2's launch constant from trace_bench.py's per-layer CSVs (SCORING.md, "S2 v1.2")."""
+
+    def run_dir(self, ranks=(0, 1, 2, 3)):
+        d = tempfile.mkdtemp()
+        job = os.path.join(d, "gpu2", "01_vicuna_13b")
+        os.makedirs(job)
+        for r in ranks:
+            with open(os.path.join(job, f"layer_latency_rank{r}.csv"), "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["split", "batch", "mb", "rank", "step", "mb_idx", "layer", "layer_ms", "cpu_launch_ms"])
+                w.writerow(["20_11_5_4", 16, 4, r, 0, 0, 0, 9, 99.0])  # prefill: ignored
+                w.writerow(["20_11_5_4", 16, 8, r, 1, 0, 0, 9, 99.0])  # the other pair: ignored
+                for step, ms in ((1, 0.7), (17, 0.8 + 0.01 * r), (33, 5.0)):
+                    w.writerow(["20_11_5_4", 16, 4, r, step, 0, 0, 9, ms])
+        return d
+
+    def test_median_of_rank_medians_per_kernel(self):
+        us, ranks = s2_picks.launch_from_run(self.run_dir(), 2)
+        self.assertEqual({r: round(v, 4) for r, v in ranks.items()}, {0: 0.8, 1: 0.81, 2: 0.82, 3: 0.83})
+        self.assertAlmostEqual(us, 815 / 40)
+
+    def test_a_missing_rank_is_refused(self):
+        with self.assertRaises(SystemExit):
+            s2_picks.launch_from_run(self.run_dir((0, 1, 2)), 2)
+
+
+class OptionalVersion(unittest.TestCase):
+    def test_v12_pick_and_its_moves_join_the_list(self):
+        pair, v12 = (24, 2), [26, 13, 6, 3]
+        got, _ = s2_lists.list_for_pair(*pair, {"v12": {"24,2": v12}})
+        got = [tuple(s) for s, _ in got]
+        self.assertIn(tuple(v12), got)
+        self.assertIn((25, 14, 6, 3), got)
+
+
 if __name__ == "__main__":
     unittest.main()

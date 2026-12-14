@@ -894,3 +894,43 @@ the threshold below.**
 | mistral_24b | (48, 8) | 3 | [21, 12, 5, 2] | 144.86 s | same on all 4 GPUs |
 | mistral_24b | (24, 2) | 0 | [19, 11, 6, 4] | 235.12 s | same on all 4 GPUs |
 | mistral_24b | (48, 4) | 3 | [19, 11, 6, 4] | 238.70 s | same on all 4 GPUs |
+
+## Pre-registered: S2 v1.2 (launch time measured inside the pipeline), tested on the same fresh pairs (written Mon 2026-12-14, before the launch stage ran and before any fresh-pair result exists)
+
+**The v1.1 section above stays as sealed; v1.1 is still scored by its own rules.** This adds a fifth
+version. It departs from that section in one point, stated here: "a v1.2 only if its mechanism and probe
+are written here before that probe runs" holds, but S1 was used to choose the mechanism.
+
+**Developed on S1 (disclosed).** v1.1, computed from the S2 GPU 2 probe, picks the same split as v1 at all
+14 Qwen2.5-14B S1 pairs (4/14 in the 2% group). Scaling `launch_us` on S1 with v1's probe sets:
+
+| `launch_us` x | Vicuna-13B | Llama-2-13B | Qwen2.5-14B | Mistral-Small-24B |
+|---|---|---|---|---|
+| 1.00 (v1) | 13/14 | 14/14 | 4/14 | 14/14 |
+| 0.95 | 14/14 | 13/14 | 8/11 | 13/13 |
+| 0.92 | 14/14 | 13/14 | 10/11 | 11/11 |
+| 0.89 | 14/14 | 13/14 | 11/13 | 11/11 |
+| 0.86 | 14/14 | 13/14 | 12/14 | 11/11 |
+| 0.83 | 13/14 | 13/14 | 12/14 | 11/11 |
+| 0.80 | 12/14 | 11/14 | 11/14 | 12/12 |
+
+(picks in the 2% group / picks S1 measured.) So S1 scores of v1.2 are development numbers, never results.
+
+**Mechanism, known before S1:** the CPU probe reads launch higher than the running pipeline (`problems.md`,
+"Why the probes measure CPU launch ~15% above the pipeline"; it was also named there as the cause of
+Mistral-7B's PCIe (32,8) miss). PCIe events runs at full clock and 1 thread (run 10): median 0.69 ms per
+layer against the probe's ~0.755. Why the probe reads high is still unexplained.
+
+**v1.2 = v1.1 with one change:** `launch_us` is measured inside the running pipeline instead of by the CPU
+probe. No scale factor, nothing chosen by score.
+- Run: `s_study.sh launch` (`s2_launch_split_order.py`, `trace_bench.py`), main condition. CPU time around
+  each decoder layer's launch, every 16th decode step, the timing's own event call included.
+- Value for a GPU: **Vicuna-13B** [20, 11, 5, 4] at (16,4) on that GPU, decode steps only; median within
+  each rank, then the median of the 4 ranks, / 40 kernels. Qwen2.5-14B's own launch time is recorded as a
+  check and never used as the constant.
+- **The value goes in as measured, whatever it is. One run; repeated only if it fails to complete.**
+
+**Test:** Qwen2.5-14B's 6 fresh pairs on GPU 2, the same measurements as v1.1. v1.2's pick and its one-layer
+moves join each pair's list. Picks are computed and committed before `run1` starts. Acceptance is v1.1's
+Qwen criterion: >= 4 / 6 in the 2% group and worst regret <= 3%. All five versions are reported whatever
+the outcome, with v1.2 described as developed on S1 and tested blind on pairs no box had measured.

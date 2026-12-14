@@ -1,4 +1,4 @@
-"""S2 Qwen2.5-14B fresh-pair splits, written by s2_lists.py (v1 only).
+"""S2 Qwen2.5-14B fresh-pair splits, written by s2_lists.py (control1, control2, v11).
 
 The 6 pairs of the sealed S2 pre-registration (SCORING.md), which no box has measured.
 Per pair: every version's pick, the GPipe pick, the one-layer moves and rank 2<->3 swap

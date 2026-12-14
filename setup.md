@@ -104,8 +104,38 @@ First look, Sun 11/29 08:32 UTC:
 
 - `s1_config.py` reads these UUIDs from `nvidia-smi -L` at every plan (and checks SXM4 + the four
   profiles), so nothing is pasted into code; this table is the record.
-- S2 may be a different machine: compare GPU UUIDs before reusing S1's probe sets.
+- S2 is the same machine (all 4 GPU UUIDs match, checked Mon 2026-12-14; next section).
 - MIG 40/20/10/10 on each GPU; lanes and lists: `new-plan.md`, "S runs".
+
+### mig-s-1 again: the S2 lease (from 2026-12-14)
+
+Lease **Mon 12/14 2:55 pm -> Tue 12/15 2:30 pm EST**. First login about Mon 12/14 5:14 pm EST
+(22:14 UTC box clock); the VPN was down before that.
+
+First look, Mon 12/14 (before any setup):
+
+| Item | Value |
+|---|---|
+| GPUs | 4 x A100-SXM4-80GB, **all 4 GPU UUIDs the same as S1**, same Bus-Ids, max SM 1410 MHz, 500 W cap |
+| Driver / CUDA | 560.35.05 / 12.6 (same as S1) |
+| At first look | MIG Disabled (current and pending) on all 4, persistence off, ECC 0, 23-25 C, P0 56-58 W idle, no processes |
+| CPU | 2 x AMD EPYC 7763 (256 CPUs), 8 NUMA nodes of 32 CPUs (node0 0-15,128-143 ... node7 112-127,240-255) |
+| cpufreq | none, as in S1: every `s_study.sh` command needs `S_NO_CPUFREQ_OK=1` |
+| CPU clock under load | not recorded at first look (S1: ~3000 MHz busy, 2400 MHz idle) |
+| RAM / disk / shm | 501 GB / 1.6 TB free on `/` / 251 GB |
+| Software | kernel 5.15.0-204-generic, python 3.10.12, `sudo -n` works |
+| State | fresh image: no `~/mig_pp`, no `~/models` |
+| MIG 40/20/10/10, created Mon 12/14 after the reboot | all 16 MIG UUIDs the same as S1's, GPU by GPU and in the same order (table above) |
+
+Setup steps (same recipe as S1; versions as in S1):
+
+1. MIG mode, then a reboot to apply it: `sudo nvidia-smi -mig 1; sudo reboot`
+2. Slices: `for g in 0 1 2 3; do sudo nvidia-smi mig -i $g -cgi 9,14,19,19 -C; done; nvidia-smi -L`
+3. Clone branch `test/second-set-runs-DEBUG-ones` (commit `b265a13`) into `~/mig_pp`; venv `.venv` with
+   `torch==2.14.1` from the cu126 index, then `transformers==5.18.0 safetensors==0.8.0 numpy==2.1.3
+   pandas==2.3.3 tqdm datasets nvidia-ml-py protobuf`
+4. `hf auth login`, then `python3 download_models.py --only vicuna_13b llama_13b qwen_14b mistral_24b`
+5. `S_NO_CPUFREQ_OK=1 ./s_study.sh smoke`, then `S_NO_CPUFREQ_OK=1 ./s_study.sh probes`
 
 Results on the Mac live in `~/Desktop/AP/logs/<box>_run<N>/`.
 

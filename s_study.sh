@@ -10,6 +10,8 @@
 #                         governor-response probe (probe_cpu_interactions.py) -> probes_s1_cpu/;
 #                         no benchmark
 #   ./s_study.sh smoke    one tiny config per lane (the front-loaded split, >= 1 layer per rank) + verdict
+#   ./s_study.sh launch   S2: CPU launch time per layer inside the pipeline, trace_bench.py on
+#                         s2_launch_split_order.py (~8 min); latencies not scored
 #   ./s_study.sh stageA   S1 stage A: s1_stageA_split_order.py (~11-12 h per lane)
 #   ./s_study.sh stageB   S1 stage B: s1_stageB_split_order.py (written at the Sunday handoff)
 #   ./s_study.sh freshpair  S2: Qwen2.5-14B's 6 fresh pairs, s2_freshpair_split_order.py (s2_lists.py
@@ -55,19 +57,21 @@ THREADS=1
 STAGE="" DRY=0 STOP_AT=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        probes | smoke | stageA | stageB | repeat | freshpair | run1 | run2 | confirm | stageC)
+        probes | smoke | launch | stageA | stageB | repeat | freshpair | run1 | run2 | confirm | stageC)
             [ -z "$STAGE" ] || { echo "s_study.sh: two stages ('$STAGE', '$1')" >&2; exit 2; }
             STAGE="$1" ;;
         --dry-run) DRY=1 ;;
         --stop-at) [ $# -ge 2 ] || { echo "s_study.sh: --stop-at needs 'YYYY-MM-DD HH:MM'" >&2; exit 2; }
             STOP_AT="$2"; shift ;;
-        *) echo "s_study.sh: unknown argument '$1' (probes | smoke | stageA | stageB | repeat | freshpair | run1 | run2 | confirm | stageC, --dry-run, --stop-at)" >&2; exit 2 ;;
+        *) echo "s_study.sh: unknown argument '$1' (probes | smoke | launch | stageA | stageB | repeat | freshpair | run1 | run2 | confirm | stageC, --dry-run, --stop-at)" >&2; exit 2 ;;
     esac
     shift
 done
 case "$STAGE" in
     probes) MODULE="s1_stageA_split_order"; SMOKE=0; RP_CMD="" ;;  # the module only for the config's checks
     smoke) MODULE="s1_stageA_split_order"; SMOKE=1; RP_CMD=smoke ;;
+    launch) MODULE="s2_launch_split_order"; SMOKE=0; RP_CMD=start  # S2: launch time per layer in the pipeline (v1.2)
+        export MIG_PARALLEL_BENCH="${MIG_PARALLEL_BENCH:-$REPO/trace_bench.py}" ;;
     stageA) MODULE="s1_stageA_split_order"; SMOKE=0; RP_CMD=start ;;
     stageB) MODULE="s1_stageB_split_order"; SMOKE=0; RP_CMD=start ;;
     repeat) MODULE="s1_repeat_split_order"; SMOKE=0; RP_CMD=start ;;  # picks + measured bests again (11/30)
@@ -76,7 +80,7 @@ case "$STAGE" in
     run2) MODULE="s2_run2_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: the rest of stage C (GPU 2: confirmation first)
     confirm) MODULE="s2_confirm_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: second run of the fresh pairs (SCORING.md)
     stageC) MODULE="s1_stageC_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: second run of S1's 3% group
-    *) echo "s_study.sh: name a stage: probes | smoke | stageA | stageB | repeat | freshpair | run1 | run2 | confirm | stageC" >&2; exit 2 ;;
+    *) echo "s_study.sh: name a stage: probes | smoke | launch | stageA | stageB | repeat | freshpair | run1 | run2 | confirm | stageC" >&2; exit 2 ;;
 esac
 export S_SPLIT_MODULE="$MODULE" S_SMOKE="$SMOKE" OMP_NUM_THREADS="$THREADS"
 RUNS_DIR="${MIG_PARALLEL_RUNS_DIR:-$REPO/runs}"

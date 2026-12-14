@@ -316,3 +316,32 @@ from the true optimum, and the draft must say so.
 2. The "promising" threshold above, or a different one?
 3. OK to suspend the one-command-per-run rule inside each branch (each branch is a chain), given travel?
 4. Travel window in exact times and time zone: Tue 1-2 pm EST (export) is the slot that cannot move.
+
+## S2 probe, GPU 2 (Mon 2026-12-14): kernel count and the S1 development check
+
+**Kernel count.** 14 of the 18 gap points (3 slices x mb 1, 2, 4, 8, 16, 32) ran 40 compute kernels per
+layer, as the op list expects. 4 ran 41:
+
+| Slice | mb | Attention kernel seen | Extra kernel |
+|---|---|---|---|
+| 40GB, 20GB | 1 | `flash_fwd_splitkv` + `_combine` | the known split-KV combine (see above) |
+| 40GB | 4 | `flash_fwd_kernel` only | not split-KV; not identified yet |
+| 20GB | 16 | `flash_fwd_kernel` only | not split-KV; not identified yet |
+
+**Not modelled.** The probe divides the idle time by the counted 41 and the ILP multiplies by 40, so the
+gap term is about 2.5% low at those 4 points. Dividing by 40 instead leaves all 6 fresh-pair picks of
+control 2 and v1.1 unchanged. Open for a later version: count the extra kernel in `layer_ops`.
+
+**S1 development check (indication only, not a paper number).** Versions computed from the S2 GPU 2
+probe, scored on S1 stages A + B + repeat, 14 Qwen2.5-14B pairs. (8,4) ran on GPU 0 in S1, so its pick
+here uses the wrong GPU's probe until GPU 0's is copied.
+
+| Version | 2% group | 3% group | Median regret | Worst |
+|---|---|---|---|---|
+| frozen v1 | 4/14 | 10/14 | 2.70% | 4.80% |
+| control 1 | 3/14 | 9/14 | 2.81% | 4.80% |
+| control 2 | 4/14 | 10/14 | 2.70% | 4.80% |
+| v1.1 | 4/14 | 10/14 | 2.70% | 4.80% |
+
+v1.1 picks the same split as v1 at all 14 pairs: the divisor fix and the added gap points do not fix
+Qwen2.5-14B on S1.

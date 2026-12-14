@@ -24,6 +24,9 @@ import json
 import os
 import sys
 
+VERSIONS = ("control1", "control2", "v11")  # the sealed versions, always required with --picks
+OPTIONAL = ("v12",)  # added 2026-12-14 (SCORING.md, "S2 v1.2"); required at every pair once present
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import memory_limits as ml  # noqa: E402
@@ -111,17 +114,17 @@ def list_for_pair(batch, mb, extra_picks):
     add(v1, "v1", picks)
     if (batch, mb) in V1_GPU_VARIANT:
         add(V1_GPU_VARIANT[(batch, mb)], "v1 (other GPUs)", picks)
-    v11 = None
-    for name in ("control1", "control2", "v11"):
+    bases = [v1]
+    for name in VERSIONS + OPTIONAL:
         p = extra_picks.get(name, {}).get(f"{batch},{mb}")
         if p:
             add(p, name, picks)
-            if name == "v11":
-                v11 = p
+            if name in ("v11", "v12"):
+                bases.append(p)
     add(GPIPE[(batch, mb)], "gpipe", picks)
 
     nbrs = []
-    for base in ([v1] + ([v11] if v11 else [])):
+    for base in bases:
         for n in neighbours(base):
             add(n, "neighbour", nbrs)
 
@@ -145,7 +148,7 @@ def write_module(lists, path, extra_picks):
         f.write('"""S2 Qwen2.5-14B fresh-pair splits, written by s2_lists.py (%s).\n\n'
                 "The 6 pairs of the sealed S2 pre-registration (SCORING.md), which no box has measured.\n"
                 "Per pair: every version's pick, the GPipe pick, the one-layer moves and rank 2<->3 swap\n"
-                "of the v1 and v1.1 picks, and memory 4:2:1:1 -- memory-filtered at that pair.\n"
+                "of the v1, v1.1 and v1.2 picks, and memory 4:2:1:1 -- memory-filtered at that pair.\n"
                 'Lane assignment: the 6 pairs spread over the 4 GPUs so no lane carries them all."""\n\n'
                 % have)
         # one entry per GPU lane: s1_config builds len(LANES) lanes (see LANE_JOBS above)
@@ -190,19 +193,20 @@ def main():
     if a.picks:
         extra = json.load(open(a.picks))
         for name in extra:
-            if name not in ("control1", "control2", "v11"):
-                raise SystemExit(f"--picks: unknown version {name!r}; expected control1/control2/v11")
+            if name not in VERSIONS + OPTIONAL:
+                raise SystemExit(f"--picks: unknown version {name!r}; expected control1/control2/v11, optionally v12")
+        need = VERSIONS + tuple(v for v in OPTIONAL if v in extra)
         # Every version needs a pick at every pair, or the four-version comparison the sealed
         # pre-registration rests on is quietly reduced to whatever happened to be in the file.
         # An empty dict used to be accepted and produced v1's own 89-config list (review 2026-12-14).
-        missing = [f"{v} {b},{mb}" for v in ("control1", "control2", "v11")
+        missing = [f"{v} {b},{mb}" for v in need
                    for b, mb in PAIRS if not extra.get(v, {}).get(f"{b},{mb}")]
         if missing:
             raise SystemExit("--picks is incomplete, refusing to build a list that would measure "
-                             f"fewer versions than the protocol scores:\n  missing {len(missing)} of 18: "
+                             f"fewer versions than the protocol scores:\n  missing {len(missing)} of {len(need) * len(PAIRS)}: "
                              + ", ".join(missing))
         mm = ml.MemoryModel(ml.REFERENCE_SHAPES[MODEL], SEQ_LEN, MAX_NEW)
-        bad = [f"{v} {b},{mb} {extra[v][f'{b},{mb}']}" for v in ("control1", "control2", "v11")
+        bad = [f"{v} {b},{mb} {extra[v][f'{b},{mb}']}" for v in need
                for b, mb in PAIRS if not fits(tuple(extra[v][f"{b},{mb}"]), b, mb, mm)]
         if bad:
             raise SystemExit("--picks has splits that do not fit at their pair:\n  " + "\n  ".join(bad))

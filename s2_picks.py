@@ -28,8 +28,11 @@ Needs PuLP < 3 (as the ILP tests). Never reads a benchmark result.
 
 import argparse
 import copy
+import csv
+import glob
 import json
 import os
+import statistics
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -40,6 +43,7 @@ import probe_constants  # noqa: E402
 import s2_lists  # noqa: E402
 
 SLICE_GB = [40, 20, 10, 10]
+LAUNCH_KERNELS = 40  # launch_us is per kernel; the graph multiplies it by the layer's 40 kernels
 V1_GAP_MB = (1, 8, 32)  # the points v1 measured; control 1 and 2 see only these
 
 # divisor, gap points -- the only two things that separate the three versions
@@ -100,6 +104,23 @@ def picks_for(consts, model, pairs):
     return out
 
 
+def launch_from_run(run_dir, gpu, model="vicuna_13b", pair="16_4"):
+    """CPU launch, us per kernel, measured inside the running pipeline on one GPU (s_study.sh launch,
+    trace_bench.py). Decode steps only; the median within each rank, then the median of the 4 ranks,
+    over the probe's 40 kernels per layer. -> (us per kernel, {rank: ms per layer})"""
+    b, mb = pair.split("_")
+    ranks = {}
+    for f in glob.glob(os.path.join(os.path.expanduser(run_dir), f"gpu{gpu}", f"*_{model}", "layer_latency_rank*.csv")):
+        with open(f) as fh:
+            for r in csv.DictReader(fh):
+                if int(r["step"]) >= 1 and (r["batch"], r["mb"]) == (b, mb):
+                    ranks.setdefault(int(r["rank"]), []).append(float(r["cpu_launch_ms"]))
+    if sorted(ranks) != [0, 1, 2, 3]:
+        raise SystemExit(f"{run_dir}: GPU {gpu} {model} ({b},{mb}) has launch times for ranks {sorted(ranks)}, want 0-3")
+    med = {r: statistics.median(v) for r, v in sorted(ranks.items())}
+    return statistics.median(med.values()) * 1000 / LAUNCH_KERNELS, med
+
+
 def check(all_picks, model, pairs):
     """Every pick has 4 ranks, the model's layers, >= 1 per rank, and fits at its pair. s2_lists.py
     checks this too; failing here means nothing is written, so a bad set never reaches the box list."""
@@ -119,6 +140,9 @@ def main():
     ap.add_argument("--probes", required=True, help="the S2 probe folder of the GPU the pairs run on "
                                                     "(GPU 2: probes_s2_gpu2)")
     ap.add_argument("--out", default=os.path.join(HERE, "picks.json"))
+    ap.add_argument("--launch-run", help="run directory of `s_study.sh launch`: adds v1.2 (v1.1 with "
+                                         "launch_us measured inside the pipeline)")
+    ap.add_argument("--gpu", type=int, default=2, help="the GPU the pairs run on (default 2)")
     a = ap.parse_args()
 
     base = probe_constants.from_probes(a.probes, expect_slices=probe_constants.SXM4_SLICES)
@@ -128,20 +152,29 @@ def main():
     for name, (divisor, keep) in VERSIONS.items():
         out[name] = picks_for(regap(base, divisor, keep), model, pairs)
 
+    if a.launch_run:
+        us, ranks = launch_from_run(a.launch_run, a.gpu)
+        c = regap(base, "kernels", None)
+        print(f"v1.2 launch: {us:.2f} us per kernel in the pipeline (probe {c['launch_us']:.2f}, "
+              f"ratio {us / c['launch_us']:.3f}); ms per layer by rank {ranks}")
+        c["launch_us"] = us
+        out["v12"] = picks_for(c, model, pairs)
+
     bad = check(out, model, pairs)
     if bad:
         raise SystemExit("NO PICKS WRITTEN, picks outside the space:\n  " + "\n  ".join(bad))
 
     print(f"probe set: {a.probes}\n")
-    print(f"{'pair':9} {'v1 (frozen)':16} {'control1':16} {'control2':16} {'v1.1':16}")
+    print(f"{'pair':9} {'v1 (frozen)':16} {'control1':16} {'control2':16} {'v1.1':16}"
+          + (f" {'v1.2':16}" if "v12" in out else ""))
     for b, mb in pairs:
         k = f"{b},{mb}"
         row = f"({b:2d},{mb:2d})  {str(s2_lists.V1[(b, mb)]):16}"
-        for name in ("control1", "control2", "v11"):
+        for name in out:
             row += f" {str(out[name][k]):16}"
         print(row)
     distinct = {tuple(s) for d in out.values() for s in d.values()}
-    print(f"\n{len(distinct)} distinct splits across the three computed versions "
+    print(f"\n{len(distinct)} distinct splits across the computed versions "
           f"(only distinct picks cost benchmark time)")
 
     with open(a.out, "w") as f:
