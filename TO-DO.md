@@ -179,3 +179,16 @@ in tmux; nothing chained.
   started Run A's config for real. Its `# run` line in `investigation_runs.txt` and
   `runs/20261126_231944` are an aborted duplicate: not data. Before any run on a box, check
   `git log --oneline -1` there shows the commit the command needs.
+
+
+
+#### Latest Dec 11 TO DO
+
+Before Monday, not for the professor:
+
+~~The S2 v1.1 pre-registration is still a draft. It needs your OK to seal, and the acceptance is still my proposal: at least 19 of 24 picks within 2%, median regret ≤ 1%, worst ≤ 3%.~~
+**Done:** sealed 12/13; scored Tue 12/15: v1.1 FAIL, v1.2 PASS (23 / 24, worst 2.21%) (`SCORING.md`).
+~~The on-box tooling isn't built: the list builder (probe → v1.1 and control picks → lists), the second-run builder, the s_study.sh presets and the scorer. That's about a day of my work plus your review. It needs to start by Fri 12/11 to be tested before Mon 2:55 pm.~~
+**Done:** built and used in S2 (`s2_fresh24_lists.py`, `s2_run2_lists.py`, `s_study.sh` stages, `wip/score_s2.py`).
+Llama 1c needs a mig5 window. When do you have one?
+**Still open (12/15):** step 1c ((32,4)) never ran; Llama-2-7B not scored. No box booked.

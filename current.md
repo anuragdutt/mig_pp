@@ -12,67 +12,46 @@ only where a reproducible miss changes the pick.
 Analysis scripts (Mac, not in the repo) live in the scratchpad:
 /private/tmp/claude-501/-Users-limarkdcunha-Desktop-AP-mig-pp/c0ab995b-d33b-4792-9f5b-944608cd1f31/scratchpad
 
-## NOW (2026-11-28, read this first in a new chat)
+## NOW (Tue 2026-12-15, read this first in a new chat)
 
-**S1 (final, user 2026-11-28):** S1 Sun 11/29 2:45 am - Mon 11/30 2:30 pm EST, S2 Mon 12/14 2:55 pm -
-Tue 12/15 2:30 pm EST, exact. 4 big models in parallel, one per GPU, main condition only. Stages A
-(pattern-placed: Mistral-7B's 40GB main-condition bests scaled, ridge step 2 at 2 microbatches, 1-layer
-steps at 4+; the same lists for every model, lanes balanced by moving whole pairs, ~14 h), B (refinement + picks + baselines), C/D in S2 (repeats). Probes and the
-freeze move to one Sunday ~6 pm handoff. oracle_v2 = indicator only; Qwen same rule; every rank >= 1 decoder
-layer for every model (SCORING.md, "Search space"); Vicuna and Llama same lists. Plan: `new-plan.md`, "S runs"; runbook: `TO-DO.md`, "S1
-runbook". Code: `s1_lists.py`, `s1_stageA_split_order.py`, `s1_config.py`, `s_study.sh`,
-`tests/test_s1.py` (15 pass). Built and tested (27 pass): `s_study.sh probes`, `s1_finish_check.py`, stage B in `s1_lists.py`
-(cap from the time left). To build before Sunday ~6 pm: the S1 freeze script (`s1_picks.py`).
+**All leases are over.** S1 (mig-s-1, Sun 11/29 - Mon 11/30) and S2 (mig-s-1, Mon 12/14 2:55 pm - Tue 12/15
+2:30 pm EST) are done and exported; no box is booked. Next: the paper draft, decent by end of January 2027.
+More GPU time only after a review, not before submission.
 
-**mig5 now:** Qwen2.5-7B step 1 (`qwen_step1`, 101 x 9 pairs, ~27.6 h), started Sat 11/28 7:12 pm EST
-(00:12 UTC), ends ~Sun 10:45 pm EST. Then Qwen steps 2-3 (needs the Qwen freeze and the Run B tools
-generalised), Llama-2-7B on the staged method, `runB_post` last.
-**Mistral-7B scored 2026-11-28: PASS** (8/9 in the 2% group, median regret 0.48%, worst 2.62% at
-(32,8); `SCORING.md`). Run B steps 1-3 + the (8,2) 3rd run and the Vicuna top-up all exported, finish
-checks ALL OK. **Vicuna-7B re-scored with the same frozen setup:** 9/9 in the 2% group, median 0.00%, worst
-1.61% (development model, not blind). Both families: 17/18 pairs within 2%.
+**Headline results** (all in `mig_pp/milp/SCORING.md`; main condition throughout):
+- **S2, fresh pairs (blind test, 24 pairs never measured on any box):** v1.2 **PASS** on both sealed criteria,
+  23 / 24 in the 2% group, median 0.00%, worst 2.21%; Qwen2.5-14B 5 / 6. v1.1 FAIL (20 / 24, worst 4.30%,
+  Qwen 2 / 6); frozen v1 the same 20 / 24, all four misses at Qwen2.5-14B. Section "Result (scored Tue
+  2026-12-15, S2 run 1 + run 2)".
+- **S1 (56 pairs, 4 big models):** frozen v1 45 / 56, median 0.73%, worst 4.91% after S2's extra rows; Qwen2.5-14B
+  4 / 14, the other three 41 / 42. v1.2 55 / 56 on S1 is development only (v1.2 was developed on S1).
+- **PCIe blind / held-out tests (v1, mig5):** Run A PASS, Mistral-7B PASS (8 / 9), Qwen2.5-7B PASS;
+  Vicuna-7B 9 / 9 (development).
 
-**Done 2026-11-26/27:** Run A scored as pre-registered: PASS at both pairs (+0.57% / +0.52%, tau
-0.87 / 0.73; `SCORING.md`). Probe v7.1 on mig5 under the main condition -> `probe_sets/mig5.json`,
-step-3 gate Vicuna 36/36, Qwen 35/36 (`PROBES.md`). Boundary gap moved into
-`mig_pp/milp/graph_placement.py` (identical to the sandbox; `tests/test_frozen_picks.py`).
-**Mistral-7B frozen** (`SCORING.md`, "Pre-registered: Mistral-7B"): graph ILP picks (primary), GPipe
-ILP + even / GPC- / memory-proportional baselines, acceptance >= 7/9 in the 2% group, median regret
-<= 1%, worst <= 3%, seal note. Committed: 973402f.
+**Known limitations to state in the paper:**
+- Regret is against the best measured split. Verified local optima: fresh pairs 21 / 24 (not: Qwen2.5-14B
+  (48,16), (24,4), Mistral-Small-24B (24,2)); S1 54 / 56 (not: Qwen2.5-14B (32,4), (8,4)).
+- Qwen2.5-14B (48,16), v1.2's only miss: its best was measured once; against the fastest twice-measured
+  split v1.2's regret is 1.51% (sensitivity, not the acceptance number). Mistral-Small-24B (24,2) has one
+  run per split.
+- S1 repeats (stage C) only partly ran: 437 / 845 splits, 31 / 56 pairs; the rest of S1's 3% group has one
+  run.
+- v1.2's mechanism was chosen on S1 (disclosed in its pre-registration).
+- The probe sees a 41st kernel per layer at 4 of 18 (slice, mb) points (flash split-KV combine at mb 1;
+  cuBLASLt split-K reduce at 40GB mb 4 / 20GB mb 16); not modelled (`PROBES.md`, "S2 probes").
+- Kendall tau over the fresh-pair lists not computed.
 
-**After step 3 on mig5:** 3rd run for a pair only if median repeat diff > 0.5% or any split > 2%
-(`runB_step3_rerun`), then `vicuna_topup`, then `runB_post` (rank 0 = 25 + rank 2/3 swaps, ~25 h).
-**Then Qwen2.5-7B on mig5** (held-out main-condition run; not fully blind, its default-condition development check is scored; user 2026-11-27). Scripts and presets: committed
-(`runb_*.py`, `clock_study.sh` presets; `TO-DO.md`). Data counted under the rule: `runs.md`.
+**Still open from before S2:** Llama-2-7B (pre-registered 12/02): steps 1a / 1b exported
+(`logs/mig5_p3_llama_step1a`, `_step1b`), step 1c ((32,4)) never ran, not scored. Probe v7.2 (`PROBES.md`)
+written, not run. `runB_post` not run.
 
-**Run condition (hard rule, user, 2026-11-26):** every run is `performance` + GPU locked +
-`OMP_NUM_THREADS=1`; `schedutil`/default-thread runs only with the user's explicit OK after a written
-justification (`mig_pp/milp/SCORING.md`, "Which condition counts").
+**Where things are:** S2 runs, times and exports: `setup.md`, "S2 runs". Scoring scripts: `wip/score_s2.py`,
+`wip/verify_s2_review.py` (S1: `wip/score_s1.py`). Run 2 builder: `s2_run2_lists.py`.
 
-**Working rules (user, 2026-11-26; memory has them too):** plan every run/command/code change with
-the user and get an explicit OK first; one command per run, no chains/waiters unless asked; run
-scripts never export -- export is a separate manual command; lease times are exact (buffer = copy +
-one retry).
-
-**Decisions made (2026-11-25/26):**
-- Main condition for everything new (PCIe P3 and S runs): `performance` governor + GPU clock locked +
-  1 thread per rank. Framed as a prospective protocol change; argument + sources: `justification.md`.
-- P2 (mig4) outcome: drift, probe v7, (32,2) at max, Mistral (32,4) ok; the 7-pair Mistral pass never
-  ran (waiter bug, ~12 GPU-h lost). Data `logs/mig4_p2_7_mistral_32_4/`. Mistral (`schedutil`) is
-  sealed and now secondary.
-- Run 17 analysed (blocks 1-5): `problems.md` "Run 17"; block-5 script
-  `investigative_runs_results/scripts/run17_block5.py`.
-- S runs (SXM4): big models only (Vicuna-13B, Llama-2-13B, Qwen2.5-14B, Mistral-Small-24B); B128
-  skipped; all 14 pairs. Search and leases superseded 2026-11-28 (see the top of NOW).
-
-**Open decisions (next chat):**
-1. S: none open for stage A (decided 2026-11-28: Mistral-7B Run B data for search placement only;
-   stage A ~14 h per lane, equal lists). Stage-B rules (cap per pair) to settle before the Sunday handoff.
-2. P3 after Run B: Qwen2.5-7B (decided), 10/10/10/5 support; Llama-2 deprioritised.
-
-**Work not in the repo's code yet (in `wip/`, see `wip/README.md`):** ILP kernel-boundary gap
-(sandbox: 8/9 pairs in the 2% group at full clock, (32,16) the miss = thread pool), probe v7.1,
-scoring scripts.
+**Rules that still hold (memory has them too):** main condition only (`performance` / no cpufreq + GPU
+locked + `OMP_NUM_THREADS=1`); plan every run, command and code change with the user first; one command per
+run; scripts never export; lease times exact (15 min before the end is enough for the export); never read
+`oracle/`.
 
 ## 1. Ground truth from the runs (done)
 - Every pair's near-best group and noise under default conditions (runs 2-14): `learnings.md`

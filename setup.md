@@ -139,6 +139,31 @@ Setup steps (same recipe as S1; versions as in S1):
 
 Results on the Mac live in `~/Desktop/AP/logs/<box>_run<N>/`.
 
+#### S2 runs (written Tue 2026-12-15, after the lease)
+
+The box clock is **UTC** (`s_study.log` and `investigation_runs.txt` times; EST = UTC - 5). Times below are
+EST. All stages main condition (GPU locked 1410 MHz, no cpufreq, `OMP_NUM_THREADS=1`, `S_NO_CPUFREQ_OK=1`).
+
+| Stage | Module | Start -> end (EST) | Run dir / manifest | Outcome |
+|---|---|---|---|---|
+| `smoke` | `s1_stageA_split_order` | Mon 12/14 5:28 -> 5:31 pm | `runs/20261214_222902_smoke` | every job ok |
+| `probes` | (probe stage) | Mon 5:34 -> 6:18 pm | `probes_s1_gpu{0..3}`, `probes_s1_launch`, `probes_s1_cpu` | ok |
+| `launch` | `s2_launch_split_order` (5 splits) | Mon 6:30 -> 6:37 pm | `runs/20261214_233024` | 8 / 8 jobs ok |
+| `fresh24` (run 1) | `s2_fresh24_split_order` (322 splits) | Mon 6:56 pm -> Tue 12:13 am | `runs/20261214_235615` | 23 / 23 jobs ok |
+| `run2` (run 2) | `s2_run2_split_order` (1,315 splits, commit `46bd8f5`) | Tue 12:40 am -> `--stop-at` 2:15 pm | `runs/20261215_054054` | 96 ok, 4 cut by the stop, 21 not started (all `s1rep`); exit 130 is the stop |
+
+Mac exports (`~/Desktop/AP/logs/`):
+
+| Export | Holds |
+|---|---|
+| `s2_probe_gpu2` | GPU 2's probe set, copied early for the v1.1 / v1.2 work (`probes_s1_gpu2`, `picks.json`) |
+| `s2_launch` | smoke, all 4 probe sets, the launch run, `picks.json` |
+| `s2_fresh24` | run 1 (+ the earlier stages' manifest lines) |
+| `s2_run2` | run 2: confirm, moves, s1gap, s1rep |
+
+Lease ended Tue 12/15 2:30 pm EST; the box is gone. Scoring: `SCORING.md`, "Result (scored Tue 2026-12-15,
+S2 run 1 + run 2)"; scripts `wip/score_s2.py`, `wip/verify_s2_review.py`.
+
 ## Export a run
 
 Each `./investigate.sh` invocation adds a `# run <time> <args>` line to `investigation_runs.txt`,

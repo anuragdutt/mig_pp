@@ -284,3 +284,40 @@ If not, the gap is elsewhere (open). Run: `INV_HOST=mig5 ./clock_study.sh --laun
 condition, first MIG slice, NUMA-pinned, ~10 min) -> `probes_v72_launch_mig5/`. Tests:
 `tests/test_launch_busy_probe.py` (CPU smoke on a tiny Llama), `tests/test_runb_presets.py` (dry run).
 
+
+## S2 probes (mig-s-1, Mon 2026-12-14): the 41st kernel, identified on all 4 GPUs (written Tue 2026-12-15)
+
+Data: `../logs/s2_launch/probes_s1_gpu{0..3}/constants_mig.json` (`s_study.sh probes`, Mon 12/14 5:34-6:18 pm
+EST, main condition), `boundary_gap.by_mb.<mb>.kernel_names` (one window per size, 8 layers). Extends
+`qwen-14b-probes.md`, "S2 probe, GPU 2", which had GPU 2 only and two of the extra kernels unidentified.
+This is the separate `layer_ops` finding the v1.1 pre-registration asks for (`SCORING.md`): it was not
+folded into v1.1 or v1.2.
+
+Compute kernels per decoder layer (the op list has 40). **Identical on all 4 GPUs:**
+
+| Slice | mb 1 | mb 2 | mb 4 | mb 8 | mb 16 | mb 32 |
+|---|---|---|---|---|---|---|
+| 40GB | **41** | 40 | **41** | 40 | 40 | 40 |
+| 20GB | **41** | 40 | 40 | 40 | **41** | 40 |
+| 10GB | 40 | 40 | 40 | 40 | 40 | 40 |
+
+The extra kernel, by name:
+- **mb 1 on 40GB and 20GB:** attention runs as `pytorch_flash::flash_fwd_splitkv_kernel` +
+  `flash_fwd_splitkv_combine_kernel` (flash-decoding split-KV) instead of one `flash_fwd_kernel`. The 10GB
+  slice at mb 1 keeps the single kernel (fewer SMs to fill, so no split).
+- **40GB mb 4 and 20GB mb 16:** one GEMM runs as cuBLASLt split-K and adds `cublasLt::splitKreduce_kernel`
+  (third reduce-type kernel in the layer; the two `reduce_kernel` MeanOps are the RMSNorms). Attention is a
+  single `flash_fwd_kernel` at these points.
+- Both are library heuristics that pick a kernel by shape and SM count, so the extra kernel appears at a
+  few (slice, mb) points and not monotonically in mb.
+
+Effect on the ILP: the probe divides the measured idle time by the counted 41, `graph_placement` multiplies
+the per-kernel gap by `layer_ops`' 40, so the gap term is ~2.4% low at these 4 points; the extra kernels'
+own GPU time is not modelled either. Known: dividing by 40 leaves control 2's and v1.1's 6 Qwen2.5-14B
+fresh-pair picks unchanged (`qwen-14b-probes.md`). **Not checked:** v1.2's picks with a divisor of 40, and
+whether the running pipeline (real model shapes, not the probe's generic layer) takes the same kernels at
+the same points. v1.2 passed with this unmodelled. Open for a later, disclosed version: count the extra
+kernel per (slice, mb) in `layer_ops`.
+
+The builders print this as a WARNING per probe set ("probe counted 41.0 compute kernels per layer, the op
+list has 40: the gap term is scaled wrong"); it is this finding, not a new fault.
