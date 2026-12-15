@@ -1045,3 +1045,111 @@ baselines, v1 / GPipe picks, only splits with fewer than two S1 runs), each pair
 on (never moved), cheapest pair first. `--stop-at` is now **Tue 14:15 EST** (lease end 14:30; one export
 after). s1rep is ~11-13.5 h per GPU against ~4.5-7.5 h free, so the stop cuts its tail; whatever it
 reaches gives those S1 splits their second run. Built from run 1 = `20261214_235615`: 1,315 splits.
+
+### Result (scored Tue 2026-12-15, S2 run 1 + run 2 on mig-s-1): v1.2 PASS on both criteria; v1.1 FAIL on both
+
+**Data.** Run 1 = `../logs/s2_fresh24` (`runs/20261214_235615`, 23 / 23 jobs ok); run 2 = `../logs/s2_run2`
+(`runs/20261215_054054`, started 00:40 EST, `--stop-at` 14:15 EST: 96 jobs ok, 4 cut, 21 not started; the 4
+cut and the 21 not started are all `s1rep`, the last part). Every row of both runs is `ok` (306 fresh-pair
+rows and 601 S1-pair rows in run 2). Main condition throughout. Measured = median over a split's runs, the
+two runs pooled; each pair ran on the same GPU in both runs. Best = fastest measured split in the pair's
+list, so regret is a lower bound.
+
+Run 2 coverage: confirm 205 / 205 splits (24 / 24 pairs), moves 101 / 101, s1gap 164 / 164 (31 / 31 pairs),
+s1rep 437 / 845 (31 / 56 pairs; the stop cut the rest, as planned).
+
+**Acceptance (sealed criteria, fresh pairs).**
+
+| Version | Overall: >= 19 / 24 in 2% group, median <= 1%, worst <= 3% | Qwen2.5-14B: >= 4 / 6, worst <= 3% |
+|---|---|---|
+| **v1.2** (carries the threshold) | **23 / 24, median 0.00%, worst 2.21%: PASS** | **5 / 6, worst 2.21%: PASS** |
+| v1.1 (carries the threshold) | 20 / 24, median 0.00%, worst 4.30%: FAIL (worst) | 2 / 6, worst 4.30%: FAIL |
+| frozen v1 (blind test of v1) | 20 / 24, median 0.00%, worst 4.30%: FAIL (worst) | 2 / 6, worst 4.30%: FAIL |
+| control 1 | 20 / 24, median 0.00%, worst 4.30% | 2 / 6 |
+| control 2 | 20 / 24, median 0.00%, worst 4.30% | 2 / 6 |
+| GPipe v1 pick | 10 / 24, median 2.86%, worst 8.86% | 0 / 6 |
+
+Per model, in the 2% group / worst: v1 Vicuna-13B 6/6 1.18%, Llama-2-13B 6/6 1.26%, Qwen2.5-14B 2/6 4.30%,
+Mistral-Small-24B 6/6 0.97%; v1.1 6/6 1.18%, 6/6 1.18%, 2/6 4.30%, 6/6 0.97%; **v1.2 6/6 0.19%, 6/6 0.10%,
+5/6 2.21%, 6/6 0.51%**.
+
+Regret per pair (%, **bold** = outside the 2% group; v1 / control 1 / control 2 / v1.1 / **v1.2** / GPipe):
+
+| Model | Pair | Best measured | v1 | ctl 1 | ctl 2 | v1.1 | v1.2 | GPipe |
+|---|---|---|---|---|---|---|---|---|
+| Vicuna-13B | (24,8) | [26, 11, 2, 1] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | **3.49** |
+| Vicuna-13B | (48,16) | [25, 12, 2, 1] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.90 |
+| Vicuna-13B | (24,4) | [22, 11, 4, 3] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | **4.98** |
+| Vicuna-13B | (48,8) | [22, 11, 4, 3] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | **4.60** |
+| Vicuna-13B | (24,2) | [21, 11, 5, 3] | 1.18 | 1.18 | 1.26 | 1.18 | 0.19 | 1.96 |
+| Vicuna-13B | (48,4) | [20, 11, 5, 4] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.92 |
+| Llama-2-13B | (24,8) | [26, 11, 2, 1] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | **3.00** |
+| Llama-2-13B | (48,16) | [25, 12, 2, 1] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.83 |
+| Llama-2-13B | (24,4) | [22, 11, 4, 3] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | **4.95** |
+| Llama-2-13B | (48,8) | [22, 11, 4, 3] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | **4.42** |
+| Llama-2-13B | (24,2) | [21, 11, 5, 3] | 1.26 | 1.26 | 1.18 | 1.18 | 0.10 | 1.99 |
+| Llama-2-13B | (48,4) | [20, 11, 5, 4] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.76 |
+| Qwen2.5-14B | (24,8) | [34, 9, 4, 1] | 0.26 | 0.99 | 0.26 | 0.26 | 0.00 | **8.00** |
+| Qwen2.5-14B | (48,16) | [31, 12, 4, 1] | 0.69 | 0.69 | 0.69 | 0.69 | **2.21** | **8.86** |
+| Qwen2.5-14B | (24,4) | [27, 14, 6, 1] | **4.30** | **4.30** | **4.30** | **4.30** | 0.79 | **2.28** |
+| Qwen2.5-14B | (48,8) | [28, 14, 5, 1] | **2.99** | **2.99** | **2.99** | **2.99** | 0.00 | **2.73** |
+| Qwen2.5-14B | (24,2) | [24, 13, 7, 4] | **3.70** | **3.70** | **3.70** | **3.70** | 0.00 | **5.26** |
+| Qwen2.5-14B | (48,4) | [24, 13, 7, 4] | **4.25** | **4.25** | **4.25** | **4.25** | 0.00 | **5.57** |
+| Mistral-Small-24B | (24,8) | [23, 13, 3, 1] | 0.67 | 0.67 | 0.67 | 0.67 | 0.00 | **3.69** |
+| Mistral-Small-24B | (48,16) | [23, 13, 3, 1] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | **3.76** |
+| Mistral-Small-24B | (24,4) | [21, 12, 5, 2] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.59 |
+| Mistral-Small-24B | (48,8) | [21, 12, 5, 2] | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 1.84 |
+| Mistral-Small-24B | (24,2) | [20, 11, 5, 4] | 0.97 | 0.97 | 0.97 | 0.97 | 0.51 | 0.97 |
+| Mistral-Small-24B | (48,4) | [20, 11, 5, 4] | 0.84 | 0.84 | 0.84 | 0.84 | 0.00 | 0.84 |
+
+v1.2's pick is the best measured split at 19 / 24 pairs. Picks changed by each step (of 24 pairs): v1 ->
+control 1 (fresh probe draw) 1, Qwen2.5-14B (24,8); control 1 -> control 2 (divisor fix) 3, Vicuna-13B and
+Llama-2-13B (24,2) and Qwen2.5-14B (24,8); control 2 -> v1.1 (added gap points) 1, Vicuna-13B (24,2); v1.1
+-> v1.2 (launch measured in the pipeline + queued gap) 11. The first three steps move a few picks but no
+acceptance count: v1, both controls and v1.1 are all 20 / 24, worst 4.30%, Qwen 2 / 6. The acceptance change
+is v1.2's. Kendall tau over the lists was not computed.
+
+**Noise and stability.** 184 splits ran in both runs: |run 2 / run 1 - 1| median 0.14%, p90 0.49%, max
+3.64%. The maximum is Qwen2.5-14B (48,16) [32, 11, 4, 1], which is v1.2's pick at its only miss (77.69 s in
+run 1, 74.86 s in run 2); the next largest, 2.79%, is also Qwen (48,8). Every pick has two runs except at
+Mistral-Small-24B (24,2) (run 2 only; one run per split). Three fresh pairs' best measured splits have one
+run (they came from run 2's moves): Qwen2.5-14B (48,16) [31, 12, 4, 1], (24,4) [27, 14, 6, 1] and
+Mistral-Small-24B (24,2) [20, 11, 5, 4].
+
+**Sensitivity (not the acceptance number).** Against the fastest split measured twice, v1.2's regret at Qwen2.5-14B
+(48,16) is 1.51% ([33, 10, 4, 1]) instead of 2.21% against the once-measured [31, 12, 4, 1]. The acceptance
+numbers above keep the sealed rule (best = fastest measured, whatever its run count). Run 2
+changed the best measured split at 3 / 24 pairs, all Qwen2.5-14B: (48,16) [33, 10, 4, 1] -> [31, 12, 4, 1],
+(24,4) [26, 14, 6, 2] -> [27, 14, 6, 1], (48,8) [26, 13, 6, 3] -> [28, 14, 5, 1]; each old best is within
+0.79% of the new one.
+
+**Verified local optimum** (every fitting one-layer move and the rank 2 <-> 3 swap of the best measured,
+and slower; neighbours counted once, so a swap that gives the split back or repeats a one-layer move is not
+counted): fresh pairs **21 / 24** (Vicuna-13B 6/6,
+Llama-2-13B 6/6, Qwen2.5-14B 4/6, Mistral-Small-24B 5/6). Not verified: Qwen2.5-14B (48,16) (6 of 10
+neighbours unmeasured), (24,4) (5 of 10), Mistral-Small-24B (24,2) (4 of 12); regret there may be
+understated. Other local minima in the measured sets (>= 3 measured neighbours, all slower): 5, worst +1.74%
+(Qwen2.5-14B (48,8) [25, 14, 7, 2]); the others are Qwen (48,16) [33, 10, 4, 1] +0.69%, Vicuna-13B (24,2)
+[20, 10, 5, 5] +0.19%, Llama-2-13B (24,2) [20, 10, 5, 5] +0.10% and Qwen (48,8) [27, 13, 6, 2] +0.09%.
+
+**S1 with run 2's s1gap + s1rep rows (601 added).** S1 stays scored on v1; v1.2 on S1 is development
+(it was developed on S1), never a result.
+
+| Version | S1 only (before run 2) | S1 + run 2 |
+|---|---|---|
+| frozen v1 | 45 / 56, median 0.72%, worst 4.80% | 45 / 56, median 0.73%, worst 4.91% |
+| v1.2 (development) | 51 / 51 + 5 picks never measured, worst 1.25% | 55 / 56, median 0.00%, worst 2.19% |
+
+v1 per model after run 2: Vicuna-13B 13/14, Llama-2-13B 14/14, Qwen2.5-14B 4/14 (worst 4.91%),
+Mistral-Small-24B 14/14. v1.2 (development): 14/14, 14/14, 13/14, 14/14. v1.2's five S1 picks never measured
+before: 4 in the 2% group; the fifth, Qwen2.5-14B (8,4) [44, 2, 1, 1], at +2.19% because run 2 found a
+faster split there ([40, 5, 2, 1]). S1 verified local optima: **32 / 56 before run 2, 54 / 56 after**; the
+two left are Qwen2.5-14B (32,4) and (8,4), whose bests were found in run 2 (old bests +0.27% / +0.11%) and
+whose own neighbours are partly unmeasured
+((32,4) 5 of 10, (8,4) 5 of 9).
+
+**Reading.** v1.2 is accepted on both sealed criteria, on 24 pairs no box had measured, with picks frozen
+and committed before run 1. v1.1 is not accepted (it fails both, on the worst-regret threshold and on Qwen).
+Frozen v1, blind on the same pairs, is 20 / 24 with all four misses at Qwen2.5-14B. Caveats for the
+paper: v1.2's mechanism was chosen on S1 (disclosed above); regret is against the best measured split, and
+three fresh pairs' bests are not verified local optima; Mistral-Small-24B (24,2) rests on one run.
