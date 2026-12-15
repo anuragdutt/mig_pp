@@ -200,8 +200,25 @@ class Build(unittest.TestCase):
         for m in self.mods.values():
             for g, lane in enumerate(m.LANE_JOBS):
                 for model, pair, part in lane:
-                    if part != "s1gap":
+                    if part in ("confirm", "moves"):
                         self.assertEqual(g, r2.fresh_gpu(model, pair), (model, pair, part))
+
+    def test_s1_repeats_are_second_runs_on_s1s_gpu(self):
+        import s1_stageC_lists as stc
+        data, where, _ = stc.read_s1(os.path.expanduser("~/Desktop/AP/logs"))
+        n = 0
+        for m in self.mods.values():
+            for g, lane in enumerate(m.LANE_JOBS):
+                for model, pair, part in lane:
+                    if part != "s1rep":
+                        continue
+                    n += 1
+                    self.assertEqual(g, where[model][pair], (model, pair))  # never moved
+                    runs = {tuple(stc.parse_split(s)): len(v) for s, v in data[model][pair].items()}
+                    for s in m.PARTS[part][model][pair]:
+                        self.assertLess(runs[tuple(s)], 2, (model, pair, s))  # measured once, not unmeasured
+            self.assertEqual(m.LANE_JOBS[0][0][2], "confirm")
+        self.assertGreater(n, 0)
 
     def test_a_moved_s1_pair_starts_with_its_s1_best_as_anchor(self):
         import s1_stageC_lists as stc

@@ -1,9 +1,8 @@
-"""Writes s2_run2_split_order.py: run 2 of S2 (Tue 2026-12-15), everything after run 1 except the S1
-repeats (run 3, sized later from the time left). Run on the Mac after run 1 (`s_study.sh fresh24`) is
-exported to ~/Desktop/AP/logs/s2_fresh24.
+"""Writes s2_run2_split_order.py: run 2 of S2 (Tue 2026-12-15), everything after run 1, to the end of
+the lease. Run on the Mac after run 1 (`s_study.sh fresh24`) is exported to ~/Desktop/AP/logs/s2_fresh24.
 
-Three parts, most important first. Every lane runs all its `confirm` jobs, then `moves`, then `s1gap`,
-so a --stop-at cuts the least important work:
+Four parts, most important first. Every lane runs all its `confirm` jobs, then `moves`, then `s1gap`,
+then `s1rep`, so a --stop-at cuts the least important work:
 
   confirm  Mistral-24B (24,2) first on GPU 0 (its first and only run: run 1 left it out; its list is
            every pick plus the one-layer moves of v1, v1.1 and v1.2's picks). Then, per run-1 pair:
@@ -14,6 +13,11 @@ so a --stop-at cuts the least important work:
   s1gap    S1 pairs: v1.2's pick where S1 never measured it, then the unmeasured one-layer moves of
            v1.2's pick and of S1's measured best. v1.2's S1 picks are computed here, on the S2 probe set
            and launch value of the GPU S1 measured the pair on.
+  s1rep    The S1 repeats (stage C, s1_stageC_lists.lists_for): a second run of S1's 3% group, the
+           baselines and the v1 / GPipe picks, where S1 has fewer than two runs. Always on the GPU S1
+           measured the pair on (never moved: the point is a comparable second run), cheapest pair
+           first. Added 2026-12-15 00:30 EST (user): run 1 finished early, so run 2 would idle from
+           ~07:00-10:00 to the 14:15 stop; this fills that time in the same run and the same export.
 
 Each pair runs on the GPU it was measured on before (run 1's GPU, or S1's), with one exception: an
 S1-gap pair that would push its lane past budget_h (the --stop-at) moves to the lane that ends first,
@@ -44,7 +48,7 @@ import s2_fresh24_split_order as run1  # noqa: E402
 import s2_lists  # noqa: E402
 import s2_picks  # noqa: E402
 
-PARTS_ORDER = ("confirm", "moves", "s1gap")
+PARTS_ORDER = ("confirm", "moves", "s1gap", "s1rep")
 GROUP = 1.03  # the 3% group: within 3% of the pair's best measured median
 FIRST = ("mistral_24b", (24, 2))  # left out of run 1; first job of run 2, on GPU 0
 NAMES = ("v1", "control1", "control2", "v11", "v12", "gpipe")
@@ -177,8 +181,8 @@ def main(**override):  # override: the tests point it at a fake export and a scr
         fresh24="~/Desktop/AP/logs/s2_fresh24",  # run 1's export
         s1_runs="~/Desktop/AP/logs",  # S1 exports: which S1 splits exist, and lane sizing
         out=os.path.join(HERE, "s2_run2_split_order.py"),
-        start="2026-12-15 01:00",  # US Eastern, when run 2 starts: the printed end times
-        budget_h=12.75,  # start to the --stop-at (Tue 13:45 EST); only decides which S1-gap pairs move
+        start="2026-12-15 00:50",  # US Eastern, when run 2 starts: the printed end times
+        budget_h=13.4,  # start to the --stop-at (Tue 14:15 EST); only decides which S1-gap pairs move
     )
     c = {**CONFIG, **override}
     root = os.path.expanduser(c["s2"])
@@ -201,10 +205,13 @@ def main(**override):  # override: the tests point it at a fake export and a scr
     parts = {"confirm": confirm_part(measured)}
     parts["moves"] = moves_part(measured, parts["confirm"])
     parts["s1gap"], s1_v12, s1_gpu, s1_best, s1_never = s1gap_part(s1data, where, s2sets, launch)
+    import s1_picks
+    rep, _ = stc.lists_for(s1data, {"GRAPH": s1_picks.GRAPH, "GPIPE": s1_picks.GPIPE})
+    parts["s1rep"] = {(m, p): [tuple(x) for x in sp] for m, d in rep.items() for p, sp in d.items() if sp}
 
     def sec(model, pair, part):
         e = measured.get((model, pair), {})
-        if part != "s1gap" and e.get("sec"):
+        if part in ("confirm", "moves") and e.get("sec"):
             return e["sec"]  # run 1's own wall time per config, overhead included
         return combined.estimate_s(model, pair, medians) + combined.OVERHEAD_S[model]
 
@@ -212,6 +219,13 @@ def main(**override):  # override: the tests point it at a fake export and a scr
     hours = [0.0] * 4
     for part in PARTS_ORDER:
         keys = list(parts[part])
+        if part == "s1rep":  # on S1's GPU, never moved; cheapest pair first
+            keys.sort(key=lambda k: len(parts[part][k]) * sec(*k, part))
+            for k in keys:
+                g = where[k[0]][k[1]]
+                jobs[g].append((k[0], k[1], part))
+                hours[g] += len(parts[part][k]) * sec(*k, part) / 3600
+            continue
         if part == "s1gap":  # pairs whose v1.2 pick S1 never measured first, then cheapest first
             keys.sort(key=lambda k: (k[1] not in s1_never.get(k[0], {}),
                                      len(parts[part][k]) * sec(*k, part)))

@@ -1035,3 +1035,13 @@ splits are compared with the anchor, measured on the same GPU, not with S1's GPU
 
 **S1 repeats (the old run 3) are dropped**: run 2 fills the time to the stop. S1's picks and bests already
 have two runs from the 11/30 repeat stage.
+
+### S1 repeats back in run 2 (Tue 2026-12-15 00:30 EST, run 1 exported, run 2 not started)
+
+Run 1 ran faster than estimated, so run 2's three parts end ~06:45-09:55 EST, hours before the stop. The
+user will not be at the box until the end of the lease, so instead of a chained run 3 the S1 repeats go
+into run 2 as a fourth, last part, **s1rep**: stage C's list (`s1_stageC_lists.lists_for`: S1's 3% group,
+baselines, v1 / GPipe picks, only splits with fewer than two S1 runs), each pair on the GPU S1 measured it
+on (never moved), cheapest pair first. `--stop-at` is now **Tue 14:15 EST** (lease end 14:30; one export
+after). s1rep is ~11-13.5 h per GPU against ~4.5-7.5 h free, so the stop cuts its tail; whatever it
+reaches gives those S1 splits their second run. Built from run 1 = `20261214_235615`: 1,315 splits.
