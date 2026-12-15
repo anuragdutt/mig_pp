@@ -1014,3 +1014,24 @@ the v1 picks reproduce the table above at all 24.
   v1's pick, memory 4:2:1:1. Mistral-Small-24B (24,2) runs at the start of run 2 (time).
 - Run 2: second runs of every pick and the 3% group, then the one-layer moves of the v1.1 / v1.2 picks that
   run 1 does not hold, then S1 pairs' unmeasured splits, then S1 repeats as time allows.
+
+### Run 2 fixed, S1 repeats dropped (Mon 2026-12-14 ~7:30 pm EST, before run 1's results exist)
+
+`s2_run2_lists.py` writes `s2_run2_split_order.py` on the Mac from run 1's export; `s_study.sh run2` runs
+it. Three parts, each lane runs them in this order, so `--stop-at` cuts the last:
+1. **confirm**: Mistral-Small-24B (24,2) first on GPU 0 (its only run: every pick + the one-layer moves of
+   the v1, v1.1, v1.2 picks + memory 4:2:1:1); then per run-1 pair a second run of every pick (v1,
+   control 1, control 2, v1.1, v1.2, GPipe) and of run 1's 3% group (kept at 3%, as pre-registered), plus
+   any run-1 split with no ok row.
+2. **moves**: one-layer moves and the rank 2 <-> 3 swap of the v1.2 and v1.1 picks and of run 1's measured
+   best, where run 1 does not hold them. With these a pair's best can be reported as a **verified local
+   optimum** (every fitting neighbour measured and slower) or not; S1 has 32 / 56 so far.
+3. **s1gap**: per S1 pair, v1.2's pick where S1 never measured it (Qwen (8,4), (16,8), (64,32); Mistral
+   (16,8), (32,16)), then the unmeasured moves of v1.2's pick and of S1's best.
+
+Each pair runs on the GPU it was measured on before. Exception: an s1gap pair that would push its lane past
+the stop moves to the lane that ends first and **re-measures S1's best there first (the anchor)**; its new
+splits are compared with the anchor, measured on the same GPU, not with S1's GPU.
+
+**S1 repeats (the old run 3) are dropped**: run 2 fills the time to the stop. S1's picks and bests already
+have two runs from the 11/30 repeat stage.

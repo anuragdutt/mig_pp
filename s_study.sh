@@ -17,11 +17,11 @@
 #   ./s_study.sh freshpair  S2: Qwen2.5-14B's 6 fresh pairs, s2_freshpair_split_order.py (s2_lists.py
 #                         writes it; rebuild with --picks after the S2 probe or only v1 is measured)
 #   ./s_study.sh fresh24  S2 run 1: the fresh pairs of all 4 models (s2_fresh24_lists.py), instead of
-#                         run1, which had fresh pairs for Qwen2.5-14B only
-#   ./s_study.sh run1     S2: GPU 2 runs Qwen's fresh pairs while GPUs 0/1/3 run as much of
-#                         their stage C as fits in the same time, s2_run1_split_order.py
-#   ./s_study.sh run2     S2: the rest of stage C; GPU 2 takes the confirmation first,
-#                         s2_run2_split_order.py (s2_combined_lists.py writes both)
+#                         the retired run1, which had fresh pairs for Qwen2.5-14B only
+#   ./s_study.sh run2     S2 run 2: second runs of run 1's picks and 3% group (+ Mistral (24,2)'s first
+#                         run), the unmeasured moves of the picks and of run 1's best, then S1's
+#                         unmeasured gaps; s2_run2_split_order.py, which s2_run2_lists.py writes on the
+#                         Mac from run 1's export (no module = the stage refuses to start)
 #   ./s_study.sh confirm  S2: second run of the fresh pairs, s2_confirm_split_order.py
 #                         (s2_confirm_lists.py writes it on the box from the freshpair export;
 #                         SCORING.md requires it or the fresh-pair regrets rest on one run)
@@ -59,13 +59,13 @@ THREADS=1
 STAGE="" DRY=0 STOP_AT=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        probes | smoke | launch | stageA | stageB | repeat | freshpair | fresh24 | run1 | run2 | confirm | stageC)
+        probes | smoke | launch | stageA | stageB | repeat | freshpair | fresh24 | run2 | confirm | stageC)
             [ -z "$STAGE" ] || { echo "s_study.sh: two stages ('$STAGE', '$1')" >&2; exit 2; }
             STAGE="$1" ;;
         --dry-run) DRY=1 ;;
         --stop-at) [ $# -ge 2 ] || { echo "s_study.sh: --stop-at needs 'YYYY-MM-DD HH:MM'" >&2; exit 2; }
             STOP_AT="$2"; shift ;;
-        *) echo "s_study.sh: unknown argument '$1' (probes | smoke | launch | stageA | stageB | repeat | freshpair | fresh24 | run1 | run2 | confirm | stageC, --dry-run, --stop-at)" >&2; exit 2 ;;
+        *) echo "s_study.sh: unknown argument '$1' (probes | smoke | launch | stageA | stageB | repeat | freshpair | fresh24 | run2 | confirm | stageC, --dry-run, --stop-at)" >&2; exit 2 ;;
     esac
     shift
 done
@@ -79,11 +79,10 @@ case "$STAGE" in
     repeat) MODULE="s1_repeat_split_order"; SMOKE=0; RP_CMD=start ;;  # picks + measured bests again (11/30)
     freshpair) MODULE="s2_freshpair_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: Qwen-14B's 6 fresh pairs (12/14)
     fresh24) MODULE="s2_fresh24_split_order"; SMOKE=0; RP_CMD=start ;;  # S2 run 1: the fresh pairs of all 4 models (12/14)
-    run1) MODULE="s2_run1_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: GPU 2 fresh pairs + the others' stage C share
-    run2) MODULE="s2_run2_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: the rest of stage C (GPU 2: confirmation first)
+    run2) MODULE="s2_run2_split_order"; SMOKE=0; RP_CMD=start ;;  # S2 run 2 (12/15): s2_run2_lists.py writes it
     confirm) MODULE="s2_confirm_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: second run of the fresh pairs (SCORING.md)
     stageC) MODULE="s1_stageC_split_order"; SMOKE=0; RP_CMD=start ;;  # S2: second run of S1's 3% group
-    *) echo "s_study.sh: name a stage: probes | smoke | launch | stageA | stageB | repeat | freshpair | fresh24 | run1 | run2 | confirm | stageC" >&2; exit 2 ;;
+    *) echo "s_study.sh: name a stage: probes | smoke | launch | stageA | stageB | repeat | freshpair | fresh24 | run2 | confirm | stageC" >&2; exit 2 ;;
 esac
 export S_SPLIT_MODULE="$MODULE" S_SMOKE="$SMOKE" OMP_NUM_THREADS="$THREADS"
 RUNS_DIR="${MIG_PARALLEL_RUNS_DIR:-$REPO/runs}"
@@ -189,17 +188,24 @@ trap 'INTERRUPTED=1; say "interrupted"; exit 130' INT TERM HUP
 out=$("$PYTHON" -c 'import importlib, sys
 m = importlib.import_module(sys.argv[1])
 assert m.LANES and all(m.ALL[k] for k in m.LANES), "empty"
-print(len(m.LANES), sum(len(s) for k in m.LANES for s in m.ALL[k].values()))' "$MODULE" 2>&1) \
+n = sum(len(m.PARTS[e[2]][e[0]][tuple(e[1])] if len(e) == 3 else m.ALL[e[0]][tuple(e[1])])
+        for lane in m.LANE_JOBS[:len(m.LANES)] for e in lane)  # what the lanes will run
+print(len(m.LANES), n)' "$MODULE" 2>&1) \
     || die "split module $MODULE does not load: $(echo "$out" | tail -1)"
+# Run 2's module is built on the Mac from run 1's export. Refuse one the builder did not write (the
+# retired combined plan's run 2 was a module of the same name) or one built from another run 1.
+if [ "$STAGE" = run2 ]; then
+    r2=$("$PYTHON" -c 'import importlib, os, sys
+m = importlib.import_module("s2_run2_split_order")
+assert getattr(m, "BUILT_BY", None) == "s2_run2_lists.py", "not written by s2_run2_lists.py (stale module): git pull"
+runs = [l.split()[1] for l in open("investigation_runs.txt") if l.startswith("s1_fresh24 ")] if os.path.exists("investigation_runs.txt") else []
+assert runs, "investigation_runs.txt has no s1_fresh24 run on this box"
+assert m.RUN1 == os.path.basename(runs[-1].rstrip("/")), "built from run %s, this box ran %s: rebuild from this export" % (m.RUN1, runs[-1])
+print("run 2 module built from run 1 = " + m.RUN1)' 2>&1) || die "run2: $(echo "$r2" | tail -1)"
+    say "$r2"
+fi
 NGPU=${out%% *}
 NSPLITS=${out##* }
-# The combined module is a snapshot of two others. Rebuilding the fresh-pair list after the probe
-# (which is the point of the probe) leaves it carrying the pre-probe list, and every other check
-# still passes because the snapshot is internally consistent. Refuse rather than measure it.
-if [ "$STAGE" = run1 ] || [ "$STAGE" = run2 ]; then
-    out=$("$PYTHON" s2_combined_lists.py --check 2>&1)         || die "$(echo "$out" | head -5)"
-    say "$out"
-fi
 if [ -n "$STOP_AT" ]; then
     out=$("$PYTHON" -c 'import sys, datetime as dt, zoneinfo
 t = dt.datetime.strptime(sys.argv[1], "%Y-%m-%d %H:%M").replace(tzinfo=zoneinfo.ZoneInfo("America/New_York"))

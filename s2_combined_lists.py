@@ -1,4 +1,8 @@
-"""S2 combined stage: GPU 2 runs Qwen2.5-14B's fresh pairs while GPUs 0, 1 and 3 run their share of
+"""RETIRED 2026-12-14: its run 1 / run 2 modules are gone (s2_fresh24_lists.py and s2_run2_lists.py
+replace the plan); --check no longer applies. Kept for read_medians, estimate_s and OVERHEAD_S, which
+those two import.
+
+S2 combined stage: GPU 2 runs Qwen2.5-14B's fresh pairs while GPUs 0, 1 and 3 run their share of
 stage C, instead of sitting idle waiting for GPU 2 to finish.
 
 Why this module exists. s_study.sh takes a lock and refuses to start when any run_parallel.sh is
