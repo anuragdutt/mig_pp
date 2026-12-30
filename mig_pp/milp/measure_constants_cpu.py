@@ -1,9 +1,8 @@
 """
 CPU / host constants of the box the ranks run on: everything graph_placement.py charges to the
-CPU (kernel launch, host copies, gloo messages, token staging, step start), plus the cost of
-PyTorch's thread pool on the receive copy (problems.md, "Run 8"). Run it as the harness runs:
-same CPU pinning, same governor and OMP_NUM_THREADS as the runs it should describe (for
-oracle_v2-like runs: schedutil, OMP_NUM_THREADS unset). Needs one CUDA device (a MIG slice is
+CPU (kernel launch, host copies, gloo messages, token staging, step start). Run it as the harness
+runs: same CPU pinning, same governor and OMP_NUM_THREADS as the runs it should describe (for
+oracle_v2: performance governor on PCIe, GPU clock locked, OMP_NUM_THREADS=1). Needs one CUDA device (a MIG slice is
 fine; only the launch / staging probes touch it). Edit CONFIG in main(), then on the box:
 
     CUDA_VISIBLE_DEVICES=MIG-<any slice uuid> taskset -c 64-127,192-255 python3 mig_pp/milp/measure_constants_cpu.py
@@ -250,8 +249,11 @@ def main():
 
     host = mc.host_info()
     print("host: " + ", ".join(f"{k} {v}" for k, v in host.items()))
-    if host["governor"] != "schedutil" or host["omp_num_threads"]:
-        print("NOTE: not oracle_v2's conditions (schedutil, OMP_NUM_THREADS unset); the numbers describe these settings")
+    # oracle_v2's condition: performance governor (PCIe; "?" = no OS governor, as on the SXM4 box)
+    # and OMP_NUM_THREADS=1, GPU clock locked (not checked here)
+    if host["governor"] not in ("performance", "?") or host["omp_num_threads"] != "1":
+        print("WARNING: not oracle_v2's run condition (performance governor, OMP_NUM_THREADS=1); "
+              "the numbers describe these settings, not the paper's")
 
     W = c["windows"]
     # kernel launch: CPU time to queue one decode layer call / its kernels, the way

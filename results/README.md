@@ -26,6 +26,9 @@ every measurement campaign, and the scorers that read the raw run exports are in
 tag `paper-v1-frozen` (the code the paper's picks came from) and commit `1a2d0d3` (the last commit with
 all of them, after `oracle_v2/` was rebuilt). Their results are recorded in `mig_pp/milp/SCORING.md`.
 
+To re-measure a campaign, take its split lists and run drivers from that commit: the default sweep in
+`parallel_config.py` / `layer_limits.py` is a template for new runs and does not cover every frozen pick.
+
 ```
 .venv/bin/python results/score.py                          # every table
 PYTHONPATH=<pulplib> .venv/bin/python results/freeze.py    # the picks reproduce
