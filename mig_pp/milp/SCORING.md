@@ -1153,3 +1153,83 @@ and committed before run 1. v1.1 is not accepted (it fails both, on the worst-re
 Frozen v1, blind on the same pairs, is 20 / 24 with all four misses at Qwen2.5-14B. Caveats for the
 paper: v1.2's mechanism was chosen on S1 (disclosed above); regret is against the best measured split, and
 three fresh pairs' bests are not verified local optima; Mistral-Small-24B (24,2) rests on one run.
+
+## Decision: the headline is frozen v1, reported as a full regret distribution (Mon 2026-12-28, user and advisor, after all S data was scored)
+
+**What changed and why.** The advisor does not accept v1.2's calibration: its `launch_us` is measured inside
+the running benchmark pipeline, i.e. taken from the workload the picks are scored on. The paper's headline is
+therefore **frozen v1** (probe constants only, frozen before any S data existed). He also judged the single
+2%-group threshold too strict. Instead of a new cutoff chosen after the data was seen, every result is
+reported as its **full regret distribution**: the share of pairs at each regret level, plus median, mean,
+90th percentile and worst. **The sealed sections above are unchanged and still stand:** under its sealed
+criteria v1 fails on the fresh pairs (worst 4.30% > 3%; Qwen2.5-14B 2 / 6), v1.1 fails, v1.2 passes. v1.2
+stays in this file as the record of that test; it is not the headline.
+
+**Definitions.** Regret = pick's median latency / best measured split's median - 1, so it is a lower bound
+(the true best can only be faster). Best = the fastest split measured for that pair. Columns "= 0" to "<= 10%"
+count pairs with regret at or below that level; p90 = nearest rank. Baselines are rows only where they were
+measured (they do not fit in memory everywhere, and even / GPC were not run on the fresh pairs).
+
+**Data.** Fresh pairs: S2 run 1 + run 2 (`../logs/s2_fresh24`, `../logs/s2_run2`), pooled, 24 pairs.
+S1: stages A, B, repeat, final + S2 run 2's s1gap / s1rep rows on the same GPUs, 56 pairs. PCIe: the per-pair
+regrets of the result sections above (Mistral-7B, Qwen2.5-7B, Vicuna-7B), single A100-PCIE-40GB (mig5).
+
+### Fresh pairs (24, never measured on any box before S2), SXM4
+
+| Version | Pairs measured | = 0 | <= 1% | <= 2% | <= 3% | <= 5% | <= 10% | Median | Mean | p90 | Worst |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **v1, all** | 24 / 24 | 13 | 18 | 20 | 21 | **24** | 24 | **0.00%** | 0.88% | 3.70% | **4.30%** |
+| v1, Vicuna-13B | 6 / 6 | 5 | 5 | 6 | 6 | 6 | 6 | 0.00% | 0.20% | 0.00% | 1.18% |
+| v1, Llama-2-13B | 6 / 6 | 5 | 5 | 6 | 6 | 6 | 6 | 0.00% | 0.21% | 0.00% | 1.26% |
+| v1, Qwen2.5-14B | 6 / 6 | 0 | 2 | 2 | 3 | 6 | 6 | 3.35% | 2.70% | 4.25% | 4.30% |
+| v1, Mistral-Small-24B | 6 / 6 | 3 | 6 | 6 | 6 | 6 | 6 | 0.34% | 0.41% | 0.84% | 0.97% |
+| GPipe ILP | 24 / 24 | 0 | 4 | 10 | 13 | 20 | 24 | 2.86% | 3.34% | 5.57% | 8.86% |
+| Memory 4:2:1:1 | 24 / 24 | 0 | 2 | 4 | 4 | 9 | 12 | 10.68% | 9.70% | 16.93% | 18.82% |
+| Even, GPC 3:2:1:1 | 0 / 24 | not measured | | | | | | | | | |
+
+v1 per pair, sorted: 13 x 0.00, 0.26, 0.67, 0.69, 0.84, 0.97, 1.18, 1.26, 2.99, 3.70, 4.25, 4.30 (%). The four
+above 2% are all Qwen2.5-14B: (48,8), (24,2), (48,4), (24,4).
+
+### S1 (56 pairs, 4 models: Vicuna-13B, Llama-2-13B, Qwen2.5-14B, Mistral-Small-24B), SXM4
+
+| Version | Pairs measured | = 0 | <= 1% | <= 2% | <= 3% | <= 5% | <= 10% | Median | Mean | p90 | Worst |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| **v1, all** | 56 / 56 | 13 | 37 | 45 | 51 | **56** | 56 | **0.73%** | 1.11% | 2.87% | **4.91%** |
+| v1, Vicuna-13B | 14 / 14 | 3 | 10 | 13 | 14 | 14 | 14 | 0.64% | 0.72% | 1.42% | 2.44% |
+| v1, Llama-2-13B | 14 / 14 | 4 | 11 | 14 | 14 | 14 | 14 | 0.46% | 0.53% | 1.21% | 1.89% |
+| v1, Qwen2.5-14B | 14 / 14 | 0 | 3 | 4 | 9 | 14 | 14 | 2.79% | 2.76% | 4.73% | 4.91% |
+| v1, Mistral-Small-24B | 14 / 14 | 6 | 13 | 14 | 14 | 14 | 14 | 0.26% | 0.43% | 1.00% | 1.33% |
+| GPipe ILP | 56 / 56 | 2 | 7 | 20 | 23 | 35 | 51 | 3.51% | 4.56% | 9.78% | 16.45% |
+| Memory 4:2:1:1 | 56 / 56 | 4 | 6 | 10 | 12 | 15 | 26 | 12.04% | 11.72% | 21.76% | 25.77% |
+| GPC 3:2:1:1 | 42 / 56 | 0 | 0 | 0 | 0 | 0 | 12 | 20.44% | 18.66% | 30.13% | 32.13% |
+| Even | 10 / 56 | 0 | 0 | 0 | 0 | 0 | 0 | 53.28% | 53.41% | 56.76% | 56.98% |
+
+S1's v1 picks were frozen before S1 ran; no acceptance threshold was pre-registered for S1 (see its result
+section). S2 run 2 added 601 rows to S1 pairs; v1's numbers moved from 45 / 56, median 0.72%, worst 4.80%
+(S1 alone) to the row above.
+
+### PCIe, single A100-PCIE-40GB (20/10/5/5), frozen v1
+
+| Model | Pairs | = 0 | <= 1% | <= 2% | <= 3% | <= 5% | <= 10% | Median | Mean | p90 | Worst |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Mistral-7B (blind) | 9 | 2 | 5 | 8 | 9 | 9 | 9 | 0.48% | 0.86% | 1.61% | 2.62% |
+| Qwen2.5-7B (held-out) | 9 | 3 | 5 | 8 | 9 | 9 | 9 | 0.77% | 0.90% | 1.90% | 2.16% |
+| **Blind + held-out** | 18 | 5 | 10 | 16 | **18** | 18 | 18 | 0.68% | 0.88% | 1.90% | 2.62% |
+| Vicuna-7B (development) | 9 | 5 | 7 | 9 | 9 | 9 | 9 | 0.00% | 0.39% | 1.08% | 1.61% |
+
+PCIe baselines (Mistral-7B, from its result section): even median +50.9%, GPC +10.7%, memory +9.9%, GPipe
+ILP +8.3%. Llama-2-7B is not in the table (step 1c never ran; not scored).
+
+### Reading
+
+- **Frozen v1 is within 5% of the best measured split at every pair tested: 24 / 24 fresh, 56 / 56 S1, 18 / 18
+  PCIe blind and held-out (98 pairs), and the best measured split itself at 31 of them.** Medians 0.00% (fresh),
+  0.73% (S1), 0.68% (PCIe).
+- Outside Qwen2.5-14B, v1 is within 2% at 59 / 60 SXM4 pairs (the miss is Vicuna-13B (8,2) at 2.44%); every
+  SXM4 pair above 2.44% is Qwen2.5-14B. Qwen2.5-14B is the one model where v1 is systematically off (median
+  2.79-3.35%, worst 4.91%); the cause and the v1.2 test that addresses it are documented above.
+- Against the simple heuristics measured on the same pairs, v1's median regret is far lower (S1: 0.73% vs
+  memory 12.04%, about 16x; GPC 20.44%; even 53.28%. Fresh: 0.00% vs memory 10.68%), and its worst case
+  (4.91%) is below the median of every one of those heuristics. v1 also beats the GPipe-objective ILP (S1 median 3.51%, worst 16.45%).
+- Caveats unchanged: regret is a lower bound (5 pairs' bests are not verified local optima: `SCORING.md`,
+  S2 result); even and GPC were not measured on the fresh pairs; some S1 splits have one run.
