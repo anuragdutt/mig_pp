@@ -3,7 +3,7 @@ Recompute every frozen pick in results/picks/ with the ILPs and check it is unch
 (v1) and the GPipe ILP on the probe set each pick was frozen on. Reads no measurement.
 
 The frozen setup (v1): probe set of the slice's GPU (mig_pp/milp/probe_sets/), kernel-boundary gap
-mode "live", no CPU thread-pool term (1 thread per rank), seq_len 64, max_new_tokens 512, 8 decode
+mode "live", seq_len 64, max_new_tokens 512, 8 decode
 steps sampled, at least 1 decoder layer on every rank, exact MILP.
 
 Needs PuLP < 3. Edit CONFIG in main(), then:
@@ -24,10 +24,9 @@ CARD = {"A100-PCIE-40GB": "A100-40GB", "A100-SXM4-80GB": "A100-80GB"}  # names g
 
 
 def frozen_config(setup, model, probe_set):
-    constants = {k: v for k, v in h.CONSTANTS[probe_set].items() if not k.startswith(("recv_copy_pool", "pool_"))}
-    constants["gap_mode"] = "live"
     return dict(model=model, slice_gb=setup["slice_gb"], card=CARD[setup["card"]], seq_len=64,
-                max_new_tokens=512, samples=8, min_last_rank_layers=1, clock="fast", constants=constants)
+                max_new_tokens=512, samples=8, min_last_rank_layers=1,
+                constants=dict(h.CONSTANTS[probe_set], gap_mode="live"))
 
 
 def check(module):

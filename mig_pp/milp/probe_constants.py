@@ -10,17 +10,14 @@ Reads from each folder (as exported from the box):
                          messages, token staging, step start (median of the probe's windows)
     constants_mig.json   measure_constants_mig.py: the generic GPU primitives of each MIG slice
                          (first pass; the repeat pass and the raw points stay in the JSON as checks)
-    probe_cpu_interactions.json  probe_cpu_interactions.py: the governor's duty-cycle curve (slow
-                         factor, busy threshold per step period) and the pooled receive copy
 
-graph_placement composes every GPU time from these primitives and their measured points (layer_ops)
-and takes the CPU clock and the thread pool from the last file. Torch-free.
+graph_placement composes every GPU time from these primitives and their measured points (layer_ops).
+Torch-free.
 """
 
 import json
 import math
 import os
-import statistics
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -30,9 +27,7 @@ import layer_ops  # noqa: E402
 
 CPU_KEYS = ("launch_us", "kernels_per_layer", "rotary_kernels", "memcpy_bw", "shm_to_pinned_bw",
             "handshake_ack_us", "tok_roundtrip_us", "token_staging_us", "step_start_us", "barrier_us")
-NOT_MEASURED = dict(timing_event_calls=2, send_queue_calls=2,  # CPU-only CUDA calls, read off the harness code
-                    pool_min_values=32768)  # PyTorch's GRAIN_SIZE: a host copy of more values runs on its thread pool
-CLOCK_FAST_SPEED = 0.7  # a duty-cycle cell ran at full clock if >= 0.7 x the 100%-busy reference (slow level ~0.43)
+NOT_MEASURED = dict(timing_event_calls=2, send_queue_calls=2)  # CPU-only CUDA calls, read off the harness code
 
 
 def median(v):
@@ -40,39 +35,8 @@ def median(v):
     return v["median"] if isinstance(v, dict) else v
 
 
-def clock_from_probe(inter):
-    """(slow factor, {step period ms: busy threshold}) from the governor duty-cycle probe: the slow
-    level is the median speed of the cells below CLOCK_FAST_SPEED (factor = 1 / level); per period,
-    the threshold is the lowest busy fraction from which every higher one ran at full clock."""
-    slow, thresholds = [], {}
-    for period, row in inter["governor"]["speed"].items():
-        cells = sorted((float(f), s) for f, s in row.items())
-        edge = None
-        for f, s in reversed(cells):
-            if s < CLOCK_FAST_SPEED:
-                break
-            edge = f
-        thresholds[int(period)] = edge if edge is not None else 1.0  # never fast: always below
-        slow += [s for _, s in cells if s < CLOCK_FAST_SPEED]
-    return (1 / statistics.median(slow) if slow else 1.0), thresholds
-
-
-def pool_from_probe(inter):
-    """(us per pooled receive copy, launch slowdown next to it) from the interference sweep: one pooled
-    copier (65,536 values, default threads) next to a process launching back to back -- in a pipeline
-    the receives of different ranks rarely overlap and the other ranks keep launching. (None, None)
-    for probe files without that row (before probe v3)."""
-    rows = inter.get("interference")
-    for r in rows if isinstance(rows, list) else []:
-        if r["copier"] == [65536, 1, 25, None] and r["dispatch_gap_ms"] == 0:
-            worst = [max(c, key=lambda q: q["median"]) for c in r["copiers"]]
-            return statistics.median(w["median"] for w in worst), r["slowdown"]
-    return None, None
-
-
 def from_probes(folder, expect_slices=None):
-    """The constants set of one box: CPU numbers + slices {GB: primitive fits} + the CPU clock and the
-    thread pool when the folder has probe_cpu_interactions.json.
+    """The constants set of one box: CPU numbers + slices {GB: primitive fits}.
 
     expect_slices: the slice sizes the box is supposed to have (SXM4_SLICES / PCIE_SLICES). A missing
     one RAISES, because composing without it does not fail here -- it fails later inside the graph with
@@ -83,12 +47,6 @@ def from_probes(folder, expect_slices=None):
     mig = json.load(open(f"{folder}/constants_mig.json"))
     out = {k: median(cpu[k]) for k in CPU_KEYS}
     out.update(NOT_MEASURED)
-    if os.path.exists(f"{folder}/probe_cpu_interactions.json"):
-        inter = json.load(open(f"{folder}/probe_cpu_interactions.json"))
-        out["clock_slow_factor"], out["clock_threshold_by_period"] = clock_from_probe(inter)
-        pool_us, slowdown = pool_from_probe(inter)
-        if pool_us is not None:
-            out.update(recv_copy_pool_us=pool_us, pool_launch_slowdown=slowdown)
     if "launch_harness" in cpu:  # launch as the harness issues a stack, with the CPU clock (probe v7 on)
         h = cpu["launch_harness"]
         out["launch_harness"] = dict(h["methods"], kernels_per_layer=h["kernels_per_layer"], layers=h["layers"])
@@ -191,23 +149,17 @@ def save(consts, path):
 
 
 def load(path):
-    """A set written by save(), with int keys again (slices by GB, thresholds by period ms)."""
+    """A set written by save(), with int slice keys (GB) again."""
     with open(path) as f:
         s = json.load(f)
     s["slices"] = {int(gb): prims for gb, prims in s["slices"].items()}
-    if "clock_threshold_by_period" in s:
-        s["clock_threshold_by_period"] = {int(p): v for p, v in s["clock_threshold_by_period"].items()}
     return s
 
 
 def main():
     CONFIG = dict(
-        boxes={  # set name -> exported probe folder (constants_cpu.json, constants_mig.json, probe_cpu_interactions.json)
-            "mig1": "~/Desktop/AP/logs/mig1_probes_v6",
-            "mig2": "~/Desktop/AP/logs/mig2_probes_v6",
-            # P3 (2026-11-26): probe v7.1 on mig5 under the main condition (performance + GPU locked +
-            # 1 thread); no probe_cpu_interactions.json, so no clock or pool model: clock="fast" only.
-            # mig4.json (P2, probe v7) was built from a scratch folder with v3's interactions copied in.
+        boxes={  # set name -> exported probe folder (constants_cpu.json, constants_mig.json)
+            # P3 (2026-11-26): probe v7.1 on mig5, performance governor + GPU locked + 1 thread.
             "mig5": "~/Desktop/AP/logs/mig5_probes_v71/probes_v71_mig5",
         },
         out_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), "probe_sets"),
@@ -233,8 +185,7 @@ def main():
               f"{[sum(len(v) for k, v in p.items() if k.endswith('_points')) for p in consts['slices'].values()]}")
         print(f"  kernels per decode layer / rotary: probe {consts['kernels_per_layer']} / {consts['rotary_kernels']}, "
               f"op lists {ops_layer} / {ops_rotary} ({'match' if same else 'MISMATCH: check layer_ops'})")
-        print(f"  launch {consts['launch_us']:.2f} us per kernel; clock: slow factor {consts.get('clock_slow_factor', '-')}, thresholds {consts.get('clock_threshold_by_period', '-')}; "
-              f"pool: {consts.get('recv_copy_pool_us', '-')} us, launches x{consts.get('pool_launch_slowdown', '-')}")
+        print(f"  launch {consts['launch_us']:.2f} us per kernel")
         conc = {gb: p["concurrency"]["factors"] for gb, p in consts["slices"].items() if "concurrency" in p}
         print(f"  slowdown with the other slices busy: " + ("; ".join(
             f"{gb}GB " + ", ".join(f"{k} x{v:.3f}" for k, v in f.items()) for gb, f in conc.items()) or "not measured (before probe v6)"))

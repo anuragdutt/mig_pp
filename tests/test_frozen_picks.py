@@ -1,8 +1,7 @@
-"""The frozen ILP versions: their pre-registered picks must not change silently (Run A, Mistral-7B).
-
-P3 Run A (SCORING.md, "Pre-registered: (32,16) and (16,8) at max + 1 thread"): probe set mig4
-(probe v7), live kernel-boundary gap, no pool term (1 thread), clock="fast", exact search ->
-[23, 6, 2, 1] at 43.50 s / 36.10 s. Needs PuLP < 3 (as tests/test_pulp_layer_placement.py).
+"""The frozen ILP (v1): its pre-registered Mistral-7B picks and their predicted seconds must not change
+silently (SCORING.md, "Pre-registered: Mistral-7B", 2026-11-26: probe set mig5, live kernel-boundary
+gap, exact search). Every other frozen pick is checked by results/freeze.py (tests/test_results.py).
+Needs PuLP < 3.
 
     PYTHONPATH=<scratch>/pulplib .venv/bin/python -m unittest tests/test_frozen_picks.py -v
 """
@@ -23,23 +22,13 @@ except ImportError as err:  # no PuLP here
 
 
 def config(probe_set, gap_mode):
-    constants = {k: v for k, v in h.CONSTANTS[probe_set].items() if not k.startswith(("recv_copy_pool", "pool_"))}
-    constants["gap_mode"] = gap_mode
     return dict(model="vicuna_7b", slice_gb=[20, 10, 5, 5], card="A100-40GB", seq_len=64, max_new_tokens=512,
-                samples=8, min_last_rank_layers=1, clock="fast", constants=constants)
+                samples=8, min_last_rank_layers=1, constants=dict(h.CONSTANTS[probe_set], gap_mode=gap_mode))
 
 
 @unittest.skipIf(g is None, "PuLP not importable")
 class FrozenPicks(unittest.TestCase):
-    def test_run_a_preregistered(self):
-        cfg = config("mig4", "live")
-        for (b, mb), seconds in (((32, 16), 43.50), ((16, 8), 36.10)):
-            pick, _ = g.optimize_placement(cfg, b, mb)
-            self.assertEqual(list(pick), [23, 6, 2, 1], (b, mb))
-            self.assertAlmostEqual(g.predict_ms(cfg, list(pick), b, mb) / 1000, seconds, places=2)
-
     def test_mistral_preregistered(self):
-        # SCORING.md "Pre-registered: Mistral-7B" (2026-11-26): mig5 set, live gap, clock="fast"
         cfg = dict(config("mig5", "live"), model="mistral_7b")
         graph = {(8, 4): [27, 3, 1, 1], (16, 8): [27, 3, 1, 1], (32, 16): [26, 4, 1, 1],
                  (8, 2): [19, 9, 3, 1], (16, 4): [19, 9, 3, 1], (32, 8): [20, 8, 3, 1],
@@ -61,14 +50,6 @@ class FrozenPicks(unittest.TestCase):
         with_gap, no_gap = config("mig5", "live"), config("mig5", None)
         for s in ([21, 8, 2, 1], [16, 8, 4, 4], [28, 2, 1, 1]):
             self.assertGreater(g.predict_ms(with_gap, s, 32, 16), g.predict_ms(no_gap, s, 32, 16), s)
-
-    def test_mig5_set_has_no_clock_model(self):
-        # probe v7.1 under the main condition: no governor / pool data, so clock="schedutil" is refused
-        self.assertNotIn("clock_slow_factor", h.CONSTANTS["mig5"])
-        self.assertNotIn("recv_copy_pool_us", h.CONSTANTS["mig5"])
-        cfg = dict(config("mig5", "live"), clock="schedutil")
-        with self.assertRaises(ValueError):
-            g.predict_ms(cfg, [21, 8, 2, 1], 32, 16)
 
 
 if __name__ == "__main__":

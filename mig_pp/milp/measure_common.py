@@ -1,6 +1,5 @@
 """
-Shared probes for measure_constants_gpu.py, measure_constants_mig.py, measure_constants_cpu.py and
-probe_cpu_interactions.py. Not run on its own.
+Shared probes for measure_constants_mig.py and measure_constants_cpu.py. Not run on its own.
 
 primitives(): generic GPU primitives, no model, each fitted over its shape sweep as
     t = fixed + units / rate     (units: bytes moved, or FLOPs for prefill GEMMs)
@@ -8,8 +7,7 @@ for decode GEMMs (weight streaming), prefill GEMMs, decode attention, the KV-cac
 elementwise kernels, device copies and D2H / H2D. Fitting a probe's own sweep is a hardware
 measurement; nothing here is fitted to benchmark results.
 validation_layers(): one decoder layer per model at a few points, a check only, never a constant.
-The layer helpers (load_model, layer_kernel_us, ...) come from measure_constants.py on branch
-test/intra-gpu-setup-2-A100-40gb. Kernel times are torch.profiler's summed kernel durations,
+Kernel times are torch.profiler's summed kernel durations,
 so CPU launch gaps are out. Needs torch, numpy and transformers (the box's venv). No sudo.
 """
 
@@ -26,7 +24,7 @@ from torch.autograd import DeviceType
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
-CARD_BW = {"A100-40GB": 1555e9, "A100-80GB": 2039e9}  # peak HBM bytes/s, as hardware_constants.CARD_BW
+CARD_BW = {"A100-40GB": 1555e9, "A100-80GB": 2039e9}  # peak HBM bytes/s (spec sheet)
 
 DEVICE = "cuda"  # load_layers / stack_cache / harness_launch_us only (tests set "cpu")
 
@@ -35,7 +33,7 @@ HIDDEN, INTER, VOCAB, N_HEADS, N_KV_HEADS, HEAD_DIM = 4096, 11008, 32000, 32, 32
 
 
 # ---------------------------------------------------------------------------
-# bytes: the same counts as graph_placement.weight_bytes / act_bytes
+# bytes per decoder layer (fp16)
 # ---------------------------------------------------------------------------
 def kv_dim():
     return N_KV_HEADS * HEAD_DIM
