@@ -43,7 +43,9 @@ More GPU time only after a review, not before submission.
 
 **Still open from before S2:** Llama-2-7B (pre-registered 12/02): steps 1a / 1b exported
 (`logs/mig5_p3_llama_step1a`, `_step1b`), step 1c ((32,4)) never ran, not scored. Probe v7.2 (`PROBES.md`)
-written, not run. `runB_post` not run.
+written, not run. `runB_post` did run (11/30-12/01, `logs/mig5_p3_runB_post`; earlier notes said it
+had not): Mistral-7B re-scored with it, no faster split, result unchanged (`SCORING.md`, Mistral-7B
+result, correction of 2026-12-30).
 
 **Where things are:** S2 runs, times and exports: `setup.md`, "S2 runs". Scoring scripts: `wip/score_s2.py`,
 `wip/verify_s2_review.py` (S1: `wip/score_s1.py`). Run 2 builder: `s2_run2_lists.py`.

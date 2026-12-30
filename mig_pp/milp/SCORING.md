@@ -578,6 +578,14 @@ Baselines (context), regret vs the same best:
   scored (picks and ranking are).
 - The rank 0 = 25 / ranks 2-3 swapped pass (`runB_post`) has not run; if it finds a faster split,
   regret against it is reported as a sensitivity result, separately.
+- **Correction (2026-12-30): `runB_post` did run** (mig5, main condition `max-t1`, Mon 2026-11-30
+  06:09 to Tue 2026-12-01 08:21 UTC, 9 pairs x 88 splits, 792 configs, all `ok`; export
+  `logs/mig5_p3_runB_post`, the last run block of its manifest). It was missed when this section was
+  scored. Re-scored with it (`wip/score_mistral7b_runB.py` + that export): 225-227 splits per pair
+  instead of 142-151, **no faster split at any pair, the best split unchanged at all 9**, so the graph
+  ILP's result is unchanged: 8 / 9 in the 2% group, median regret 0.48%, worst 2.62% ((32,8)), PASS.
+  Median Kendall tau +0.84 -> +0.87. Baselines: even, GPC and memory unchanged; GPipe ILP worst
+  +12.5% -> +12.26% (its picks got extra runs), median +8.26% unchanged. No sensitivity result is needed.
 
 ## Vicuna-7B re-scored with the frozen setup (2026-11-28; development model, not a blind test)
 
