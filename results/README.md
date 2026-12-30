@@ -17,6 +17,15 @@ How the paper's numbers are produced from the measurements in `oracle_v2/`.
 | `pcie_vicuna_7b.py` | same | 9 | development model (not a test) |
 | `pcie_llama_7b.py` | same | 9 (8 measured) | incomplete: (32,4) never measured; reported, not a test |
 
+Caveat, memory model: the ILP's split space comes from `memory_limits.py`, whose two constants
+(context overhead 250 MiB, KV slack 1.10) were fitted to the ok/OOM status of a separate 938-config
+Vicuna-7B sweep (`memory_calibration_vicuna_7b_9_28.csv`), not measured by a probe. They are the only
+ILP constants fitted to end-to-end benchmark outcomes (the latency constants come from theory or are
+fitted to generic probe measurements), and they never saw latency. Every v1 pick is unchanged for
+overhead 0-500 MiB at slack 1.00-1.10, and at slack 1.20 with overhead 0; at slack 1.20 with overhead
+250 or 500 MiB one of 116 picks moves by a layer. The verified local-optimum count (99 / 115) does not
+change under any of these. Details in the `memory_limits.py` docstring.
+
 Regret = the pick's measured latency (median over its runs) / the fastest measured split's - 1. It is a lower
 bound: the true best can only be faster.
 

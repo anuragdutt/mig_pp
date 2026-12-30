@@ -21,7 +21,7 @@ import parallel_plan as pp  # noqa: E402
 
 LAYOUT = [20, 10, 5, 5]
 LAYOUT_80 = [40, 20, 10, 10]
-RESULTS_928 = ROOT / "mig_benchmark_results_9_28.csv"
+RESULTS_928 = ROOT / "memory_calibration_vicuna_7b_9_28.csv"  # memory_limits calibration data
 PROFILE = ROOT / "mig_pp" / "profiles" / "poc_layer_memory.csv"
 # The April 80GB runs sit under oracle/80gb/20_10_5_5/ although their slices
 # were 40/20/10/10 (their columns say so: peak_rank0_40gb_mb, ...).
@@ -110,7 +110,7 @@ class Layout80GB(unittest.TestCase):
 
     def test_vicuna_7b_still_holds_the_928_split_set(self):
         if not RESULTS_928.exists():
-            self.skipTest("9/28 results CSV not present")
+            self.skipTest("memory calibration CSV not present")
         with open(RESULTS_928) as f:
             sweep = {tuple(ast.literal_eval(r["split"])) for r in csv.DictReader(f)}
         self.assertLessEqual(sweep, {tuple(x) for x in self.splits("vicuna_7b")})
@@ -200,7 +200,7 @@ class MemoryModelShapes(unittest.TestCase):
 class Calibration(unittest.TestCase):
     def test_predicts_928_outcomes(self):
         if not RESULTS_928.exists():
-            self.skipTest("9/28 results CSV not present")
+            self.skipTest("memory calibration CSV not present")
         right, n = ml.validate(str(RESULTS_928), "vicuna_7b", LAYOUT)
         self.assertEqual(n, 938)
         self.assertGreaterEqual(right, 930)

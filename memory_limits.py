@@ -3,7 +3,7 @@ Theoretical GPU memory per pipeline rank, and the layer capacity it implies.
 
     python3 memory_limits.py                  # every model in parallel_config.py
     python3 memory_limits.py --model qwen_7b
-    python3 memory_limits.py --validate mig_benchmark_results_9_28.csv --model vicuna_7b
+    python3 memory_limits.py --validate memory_calibration_vicuna_7b_9_28.csv --model vicuna_7b
 
 Per model: the most decoder layers each MIG slice can hold at every batch in
 the sweep, the limits in layer_limits.py, and the share of configurations
@@ -18,10 +18,25 @@ embed and lm_head are built fp32 on the GPU and then .half()'d, so each needs
 which is what caps Qwen's (152k-vocab) last 5GB slice.
 
 CTX = 250 MiB and KVF = 1.10 are fit to the ok/OOM status of the 938
-configurations in mig_benchmark_results_9_28.csv (Vicuna-7B, 20/10/5/5, A100-40GB):
-933 predicted right; the 5 misses are rank 1 at exactly 9 layers, B64, mb 4.
-Only B64 OOMed there, so other shapes (13B, GQA models) are extrapolations --
-planning estimates for the smoke run to check, not measurements.
+configurations in memory_calibration_vicuna_7b_9_28.csv (Vicuna-7B, 20/10/5/5, the early A100-SXM4-40GB
+box, 2026-09-28): 933 predicted right; the 5 misses are rank 1 at exactly 9
+layers, B64, mb 4. Only B64 OOMed there, so other shapes (13B, GQA models) are
+extrapolations -- planning estimates for the smoke run to check, not measurements.
+
+CAVEAT: these two constants are the only values the ILP uses that were fitted to
+end-to-end benchmark outcomes. The latency model's constants come from theory or
+are fitted to generic probe measurements (measure_constants_*.py), never to runs.
+They enter through graph_placement.layer_bounds (the most layers each slice may
+hold, i.e. the split space) and results/score.py's local-optimum check (which
+neighbours fit). They were fitted to ok/OOM only, never to latency, on a sweep
+separate from oracle_v2/. Sensitivity (2026-12-30, all 116 frozen pairs, CTX 0 /
+250 / 500 MiB x KVF 1.00 / 1.10 / 1.20, 7 combinations): every v1 pick is unchanged
+except at KVF 1.20 with CTX 250 or 500, where one pick (SXM4 Vicuna-13B, (64,32))
+moves by one layer: that slack rules out [27, 11, 1, 1], which ran without OOM (at
+CTX 0 it still fits and the pick holds). The verified local-optimum count is 99 /
+115 measured pairs under every combination, no pair changing. The clean replacement: CTX from a
+probe per slice (torch.cuda.mem_get_info after CUDA init and one matmul), KVF from
+the KV cache's torch.cat peak and allocator rounding.
 """
 
 import argparse

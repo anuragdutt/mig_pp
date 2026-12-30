@@ -162,7 +162,7 @@ class SplitEquivalence(unittest.TestCase):
                         )
 
     def test_first_config_of_928_sweep(self):
-        # mig_benchmark_results_9_28.csv row 1 is split [12, 10, 5, 5]; the
+        # memory_calibration_vicuna_7b_9_28.csv row 1 is split [12, 10, 5, 5]; the
         # memory-trace label s18_12_1_1 is the last split.
         s = ec.generate_layer_splits(32, [18, 12, 5, 5], [20, 10, 5, 5])
         self.assertEqual(s[0], [12, 10, 5, 5])
