@@ -1175,7 +1175,9 @@ stays in this file as the record of that test; it is not the headline.
 
 **Definitions.** Regret = pick's median latency / best measured split's median - 1, so it is a lower bound
 (the true best can only be faster). Best = the fastest split measured for that pair. Columns "= 0" to "<= 10%"
-count pairs with regret at or below that level; p90 = nearest rank. Baselines are rows only where they were
+count pairs with regret at or below that level; p90 = nearest rank (the ceil(0.9 n)-th smallest; corrected
+2026-12-30: eight cells of the per-model fresh rows and the PCIe table had used round(0.9 n), the other rows were
+already nearest rank; `results/score.py` computes every cell). Baselines are rows only where they were
 measured (they do not fit in memory everywhere, and even / GPC were not run on the fresh pairs).
 
 **Data.** Fresh pairs: S2 run 1 + run 2 (`../logs/s2_fresh24`, `../logs/s2_run2`), pooled, 24 pairs.
@@ -1187,10 +1189,10 @@ regrets of the result sections above (Mistral-7B, Qwen2.5-7B, Vicuna-7B), single
 | Version | Pairs measured | = 0 | <= 1% | <= 2% | <= 3% | <= 5% | <= 10% | Median | Mean | p90 | Worst |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | **v1, all** | 24 / 24 | 13 | 18 | 20 | 21 | **24** | 24 | **0.00%** | 0.88% | 3.70% | **4.30%** |
-| v1, Vicuna-13B | 6 / 6 | 5 | 5 | 6 | 6 | 6 | 6 | 0.00% | 0.20% | 0.00% | 1.18% |
-| v1, Llama-2-13B | 6 / 6 | 5 | 5 | 6 | 6 | 6 | 6 | 0.00% | 0.21% | 0.00% | 1.26% |
-| v1, Qwen2.5-14B | 6 / 6 | 0 | 2 | 2 | 3 | 6 | 6 | 3.35% | 2.70% | 4.25% | 4.30% |
-| v1, Mistral-Small-24B | 6 / 6 | 3 | 6 | 6 | 6 | 6 | 6 | 0.34% | 0.41% | 0.84% | 0.97% |
+| v1, Vicuna-13B | 6 / 6 | 5 | 5 | 6 | 6 | 6 | 6 | 0.00% | 0.20% | 1.18% | 1.18% |
+| v1, Llama-2-13B | 6 / 6 | 5 | 5 | 6 | 6 | 6 | 6 | 0.00% | 0.21% | 1.26% | 1.26% |
+| v1, Qwen2.5-14B | 6 / 6 | 0 | 2 | 2 | 3 | 6 | 6 | 3.35% | 2.70% | 4.30% | 4.30% |
+| v1, Mistral-Small-24B | 6 / 6 | 3 | 6 | 6 | 6 | 6 | 6 | 0.34% | 0.41% | 0.97% | 0.97% |
 | GPipe ILP | 24 / 24 | 0 | 4 | 10 | 13 | 20 | 24 | 2.86% | 3.34% | 5.57% | 8.86% |
 | Memory 4:2:1:1 | 24 / 24 | 0 | 2 | 4 | 4 | 9 | 12 | 10.68% | 9.70% | 16.93% | 18.82% |
 | Even, GPC 3:2:1:1 | 0 / 24 | not measured | | | | | | | | | |
@@ -1220,10 +1222,10 @@ section). S2 run 2 added 601 rows to S1 pairs; v1's numbers moved from 45 / 56, 
 
 | Model | Pairs | = 0 | <= 1% | <= 2% | <= 3% | <= 5% | <= 10% | Median | Mean | p90 | Worst |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Mistral-7B (blind) | 9 | 2 | 5 | 8 | 9 | 9 | 9 | 0.48% | 0.86% | 1.61% | 2.62% |
-| Qwen2.5-7B (held-out) | 9 | 3 | 5 | 8 | 9 | 9 | 9 | 0.77% | 0.90% | 1.90% | 2.16% |
-| **Blind + held-out** | 18 | 5 | 10 | 16 | **18** | 18 | 18 | 0.68% | 0.88% | 1.90% | 2.62% |
-| Vicuna-7B (development) | 9 | 5 | 7 | 9 | 9 | 9 | 9 | 0.00% | 0.39% | 1.08% | 1.61% |
+| Mistral-7B (blind) | 9 | 2 | 5 | 8 | 9 | 9 | 9 | 0.48% | 0.86% | 2.62% | 2.62% |
+| Qwen2.5-7B (held-out) | 9 | 3 | 5 | 8 | 9 | 9 | 9 | 0.77% | 0.90% | 2.16% | 2.16% |
+| **Blind + held-out** | 18 | 5 | 10 | 16 | **18** | 18 | 18 | 0.68% | 0.88% | 2.16% | 2.62% |
+| Vicuna-7B (development) | 9 | 5 | 7 | 9 | 9 | 9 | 9 | 0.00% | 0.39% | 1.61% | 1.61% |
 
 PCIe baselines (Mistral-7B, from its result section): even median +50.9%, GPC +10.7%, memory +9.9%, GPipe
 ILP +8.3%. Llama-2-7B is not in the table (step 1c never ran; not scored).

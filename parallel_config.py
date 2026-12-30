@@ -96,8 +96,6 @@ CARD_CHECK = [
 # Each box runs its own sweep; HOST picks its pairs and slices. INV_HOST overrides for testing.
 import socket
 
-import vicuna7b_40gb_split_order
-
 HOST = os.environ.get("INV_HOST") or socket.gethostname().split(".")[0]
 # Paste each box's `./run_parallel.sh discover` UUIDs here, rank order (20, 10, 5, 5 GB).
 GPUS_40GB = {
@@ -132,8 +130,12 @@ QWEN_7B_PAIRS = {
 }
 # Top 5 per pair from the cross-node runs = the first 23 of the order, plus each regime's worst
 # split for contrast. If a pair's single-node winner is one of its weaker candidates, extend that
-# pair to SPLITS[:36] (top 10). All 120: vicuna7b_40gb_split_order.SPLITS.
-ORACLE_7B_SPLITS = vicuna7b_40gb_split_order.SPLITS[:23] + [
+# pair to the top 10 of the cross-node order.
+ORACLE_7B_SPLITS = [
+    [20, 9, 2, 1], [17, 9, 4, 2], [16, 9, 4, 3], [22, 7, 2, 1], [24, 6, 1, 1], [26, 4, 1, 1], [18, 9, 4, 1],
+    [19, 10, 2, 1], [18, 9, 3, 2], [21, 8, 2, 1], [23, 7, 1, 1], [16, 8, 4, 4], [25, 5, 1, 1], [19, 9, 3, 1],
+    [18, 10, 3, 1], [16, 9, 5, 2], [24, 5, 2, 1], [20, 10, 1, 1], [17, 9, 5, 1], [15, 9, 5, 3], [19, 8, 3, 2],
+    [22, 8, 1, 1], [21, 7, 3, 1]] + [
     [12, 10, 5, 5], [27, 3, 1, 1], [16, 6, 5, 5], [25, 3, 2, 2]]
 # Past both earlier sweeps' caps, plus the 9/28 single-card (SXM4-40GB) winners not above.
 # Rank 0 at 28-29 fits only at batch 8/16 and is logged as OOM at batch 32; small slices at 6 fit
