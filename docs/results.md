@@ -63,7 +63,7 @@ file's docstring gives its freeze date.
 | Qwen2.5-7B, held-out test (frozen 2026-11-30) | PCIe | 9 | same as Mistral-7B | **PASS**: 8 / 9, median 0.77%, worst 2.16% |
 | Llama-2-7B (frozen 2026-12-02) | PCIe | 9 | same as Mistral-7B | **incomplete**: (32,4) never measured, so not scored as a test. 8 / 8 measured in the 2% group, median 0.15%, worst 1.07% |
 | S1, 4 models (frozen 2026-11-29) | SXM4 40/20/10/10 | 56 | none pre-registered | 45 / 56 in the 2% group, median 0.73%, worst 4.91% |
-| Fresh pairs, batch 24 / 48, never measured before (frozen 2026-12-02) | SXM4 | 24 | overall: >= 19 / 24 in the 2% group, median <= 1%, worst <= 3%; Qwen2.5-14B: >= 4 / 6, worst <= 3% | **FAIL on worst**: 20 / 24, median 0.00%, worst 4.30%; Qwen2.5-14B 2 / 6 |
+| Fresh pairs, batch 24 / 48, never measured before (frozen 2026-12-02) | SXM4 | 24 | overall: >= 19 / 24 in the 2% group, median <= 1%, worst <= 3%; Qwen2.5-14B: >= 4 / 6, worst <= 3% | **FAIL on both criteria**: overall 20 / 24 and median 0.00% met, worst 4.30% failed; Qwen2.5-14B 2 / 6 and worst 4.30%, both failed |
 
 Notes on independence:
 
@@ -75,8 +75,9 @@ Notes on independence:
 - **Llama-2-7B:** has Vicuna-7B's shapes (Vicuna-7B is a Llama-2-7B fine-tune), so its picks are
   Vicuna-7B's. What is new is the measured surface of a different checkpoint.
 
-**The fresh-pair criteria were sealed on 2026-12-13, before any S2 data existed.** Under them, v1
-fails on worst regret. A later variant, v1.2, passed both criteria. v1.2 differed from v1 in three ways:
+**The fresh-pair criteria were sealed on 2026-12-13, before any S2 data existed.** v1 fails both: the
+overall criterion on worst regret (4.30% > 3%), and the Qwen2.5-14B criterion on both counts (2 / 6 in
+the 2% group, worst 4.30%). A later variant, v1.2, passed both criteria. v1.2 differed from v1 in three ways:
 - the probe's gap fixes (dividing by the compute-kernel count, and measuring at more microbatch sizes)
 - the queued kernel-boundary gap instead of the live one
 - the CPU launch time measured inside the running benchmark pipeline, on Vicuna-13B at (16,4) on
