@@ -1,16 +1,12 @@
 """
-GPipe layer placement: the same question as pulp_layer_placement.py (how many layers per
-MIG slice), answered with the textbook GPipe pipeline law instead of the harness graph.
+GPipe layer placement, the baseline ILP: the same question as graph_placement.py (how many layers
+per MIG slice), answered with the textbook GPipe pipeline law instead of the harness graph.
 
-Edit CONFIG in main() and run:  python3 gpipe_placement.py
+Edit CONFIG in main() and run:  python3 -m mig_pp.milp.gpipe_placement   (from the repo root)
 
-Ported from pulp_layer_placement_v2.py (test/measuring-constants, a5bd130). Kept from v2:
-the GPipe step law. Changed: every input comes from pulp_layer_placement.py -- the same
-measured constants, slice bandwidths, per-stage terms and memory bounds -- so the two
-files differ ONLY in how stage times are combined into a step time. v2's own placeholder
-constants and its "minimise the slowest stage at mb=1" objective (one split per batch,
-whatever the microbatch count) are gone; this minimises the full GPipe time at the
-exact (batch, microbatch) pair.
+Every input comes from graph_placement.py -- the same probe constants, per-stage terms and memory
+bounds -- so the two ILPs differ ONLY in how stage times are combined into a step time. This
+minimises the full GPipe time at the exact (batch, microbatch) pair.
 
 GPipe LAW, per step, with C_s = time stage s spends on one microbatch:
 
@@ -127,13 +123,13 @@ def main():
         model="vicuna_7b",  # key of memory_limits.REFERENCE_SHAPES
         slice_gb=[20, 10, 5, 5],  # rank order
         card="A100-40GB",  # or "A100-80GB"
-        pairs=plp.SWEEP_PAIRS,  # (batch, microbatch)
+        pairs=plp.SWEEP_PAIRS[:9],  # (batch, microbatch)
         seq_len=64,
         max_new_tokens=512,
         samples=8,  # decode contexts inside the MILP; predict_ms uses every step
         min_last_rank_layers=1,  # 0 allows a last rank with only norm + lm_head
         check=False,  # also run the brute force over every split (slow)
-        constants=hardware_constants.CONSTANTS["a100_80gb_pcie_whole_gpu"],  # see hardware_constants.py
+        constants=dict(hardware_constants.CONSTANTS["mig5"], gap_mode="live"),  # a probe set + gap_mode
     )
 
     print(f"GPipe: {CONFIG['model']} on {CONFIG['slice_gb']} ({CONFIG['card']})")

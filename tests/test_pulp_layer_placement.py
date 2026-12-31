@@ -1,4 +1,4 @@
-"""Tests for mig_pp/milp/pulp_layer_placement.py and validate.py. Torch-free; the MILP
+"""Tests for mig_pp/milp/graph_placement.py and probe_constants.py. Torch-free; the MILP
 tests need PuLP and skip without it. Run locally:
     python3 -m unittest discover -s tests -p 'test_pulp_layer_placement.py' -v
 With PuLP from a scratch dir (not the venv):
@@ -6,9 +6,6 @@ With PuLP from a scratch dir (not the venv):
         -p 'test_pulp_layer_placement.py' -v
 """
 
-import ast
-import csv
-import os
 import random
 import sys
 import tempfile
@@ -28,14 +25,46 @@ except ImportError:
     HAVE_PULP = False
 
 import memory_limits as ml  # noqa: E402
-import pulp_layer_placement as plp  # noqa: E402
+import graph_placement as plp  # noqa: E402
+import hardware_constants as hc  # noqa: E402
 
 SHARED = ("HS", "TOK", "BARRIER", "STEP")
 
 
+def fake_primitives(scale):
+    """A made-up slice holding every primitive the composition reads for the test models (probe key names);
+    GPU rates x scale (the copies to and from the host are not scaled)."""
+    p = dict(gemm_decode_fixed_us=8.0, gemm_decode_rate=6e11, gemm_prefill_fixed_us=12.0, gemm_prefill_rate=6e13,
+             attention_mha_h32_kv32_d128_fixed_us=10.0, attention_mha_h32_kv32_d128_rate=3e11,
+             attention_gqa_h28_kv4_d128_fixed_us=10.0, attention_gqa_h28_kv4_d128_rate=3e11,
+             attention_gqa_h32_kv8_d128_fixed_us=10.0, attention_gqa_h32_kv8_d128_rate=3e11,
+             attention_mha_h40_kv40_d128_fixed_us=10.0, attention_mha_h40_kv40_d128_rate=3e11,
+             kv_append_kv32_fixed_us=6.0, kv_append_kv32_rate=4e11, kv_append_kv4_fixed_us=6.0, kv_append_kv4_rate=4e11,
+             kv_append_kv8_fixed_us=6.0, kv_append_kv8_rate=4e11, kv_append_kv40_fixed_us=6.0, kv_append_kv40_rate=4e11,
+             elementwise_fixed_us=3.0, elementwise_rate=5e11, device_copy_fixed_us=3.0, device_copy_rate=5e11,
+             d2h_fixed_us=15.0, d2h_rate=1.3e9, h2d_fixed_us=12.0, h2d_rate=2.0e9)
+    return {k: v * scale if k.endswith("_rate") and not k.startswith(("d2h", "h2d")) else v for k, v in p.items()}
+
+
+# CPU numbers from a measured set (mig5); slices hold made-up primitives, one per slice size of both cards
+PROBED = dict(hc.CONSTANTS["mig5"], slices={40: fake_primitives(2.0), 20: fake_primitives(1.0),
+                                            10: fake_primitives(0.5), 5: fake_primitives(0.25)})
+
+
+def weight_bytes(s):
+    """fp16 bytes of one decoder layer's GEMM weights (memory_limits also counts the norms and
+    Qwen's bias)."""
+    extra = 2 * s["H"] + ((s["heads"] + 2 * s["kv"]) * s["hd"] if s["bias"] else 0)
+    return ml.MemoryModel(s).w * ml.MIB - 2 * extra
+
+
+def slices_of(gb):
+    return [PROBED["slices"][g] for g in gb]
+
+
 def cfg(model="vicuna_7b", gb=(20, 10, 5, 5), card="A100-40GB", T=16, **kw):
     return dict(dict(model=model, slice_gb=list(gb), card=card, seq_len=64, max_new_tokens=T,
-                     samples=8, min_last_rank_layers=1, constants=plp.DEFAULT_CONSTANTS), **kw)
+                     samples=8, min_last_rank_layers=1, constants=PROBED), **kw)
 
 
 def zero_values(R):
@@ -84,31 +113,6 @@ def simulate_step(R, N, v, sink="token"):
             return max(cpu, gpu) + v["TOK"]
         else:  # final step: straight to the barrier
             return cpu + v["BARRIER"]
-
-
-class Bytes(unittest.TestCase):
-    """measure_constants.py defines EFF_WEIGHT / EFF_ACT against its own byte counts, so
-    the model must count the same way. It imports torch: its functions are lifted out of
-    the source and run here."""
-
-    def test_same_bytes_as_measure_constants(self):
-        tree = ast.parse((MILP / "measure_constants.py").read_text())
-        wanted = {"kv_dim", "act_bytes_per_token", "weight_bytes_per_layer"}
-        funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
-        self.assertEqual({f.name for f in funcs}, wanted)
-        for key, s in ml.REFERENCE_SHAPES.items():
-            ns = dict(HIDDEN=s["H"], INTER=s["I"], N_HEADS=s["heads"], N_KV_HEADS=s["kv"],
-                      HEAD_DIM=s["hd"])
-            exec(compile(ast.Module(body=funcs, type_ignores=[]), "measure_constants.py", "exec"), ns)
-            with self.subTest(model=key):
-                self.assertEqual(plp.weight_bytes(s), ns["weight_bytes_per_layer"]())
-                for ctx in (64, 320, 575):
-                    self.assertEqual(plp.act_bytes(s, ctx), ns["act_bytes_per_token"](ctx))
-
-    def test_weights_match_memory_limits(self):
-        for key, s in ml.REFERENCE_SHAPES.items():  # which also counts the norms and Qwen's bias
-            extra = 2 * s["H"] + ((s["heads"] + 2 * s["kv"]) * s["hd"] if s["bias"] else 0)
-            self.assertAlmostEqual(ml.MemoryModel(s).w * ml.MIB, plp.weight_bytes(s) + 2 * extra, places=3)
 
 
 class StepGraph(unittest.TestCase):
@@ -189,28 +193,30 @@ class Latency(unittest.TestCase):
 
     def test_layers_scale_gpu_and_cpu_terms_only(self):
         shape = ml.REFERENCE_SHAPES["vicuna_7b"]
-        bw = plp.slice_peak_memory_bandwidths([20, 10, 5, 5], "A100-40GB")
-        tm = plp.terms(shape, bw, plp.DEFAULT_CONSTANTS, 4, 64.0, False, 64)
+        tm = plp.terms(shape, PROBED, 4, 64.0, False, 64, slices_of((20, 10, 5, 5)))
         for name, (per_layer, _) in tm.items():
             self.assertEqual(per_layer != 0, name[:2] in ("Cg", "Lc"), name)
 
     def test_prefill_moves_the_whole_prompt(self):
         shape = ml.REFERENCE_SHAPES["vicuna_7b"]
-        bw = plp.slice_peak_memory_bandwidths([20, 10, 5, 5], "A100-40GB")
-        pre = plp.terms(shape, bw, plp.DEFAULT_CONSTANTS, 4, 64, True, 64)
-        dec = plp.terms(shape, bw, plp.DEFAULT_CONSTANTS, 4, 64, False, 64)
-        self.assertAlmostEqual(pre["D0"][1], 64 * dec["D0"][1])
+        pre = plp.terms(shape, PROBED, 4, 64, True, 64, slices_of((20, 10, 5, 5)))
+        dec = plp.terms(shape, PROBED, 4, 64, False, 64, slices_of((20, 10, 5, 5)))
+        self.assertAlmostEqual(pre["M0"][1], 64 * dec["M0"][1])  # host memcpy: bytes / bandwidth
         self.assertEqual(pre["STEP"][1], 0.0)
         self.assertGreater(dec["STEP"][1], 0.0)
 
 
 class Space(unittest.TestCase):
     def test_validate_layout(self):
-        bw = plp.slice_peak_memory_bandwidths([40, 20, 10, 10], "A100-80GB")
-        self.assertAlmostEqual(bw[0], 2039e9 * 4 / 8)
-        self.assertAlmostEqual(bw[3], 2039e9 / 8)
+        plp.check_slices([40, 20, 10, 10], "A100-80GB")
         with self.assertRaises(KeyError):
-            plp.slice_peak_memory_bandwidths([20, 10, 5, 5], "A100-80GB")  # no 5GB slice on the 80GB card
+            plp.check_slices([20, 10, 5, 5], "A100-80GB")  # no 5GB slice on the 80GB card
+        with self.assertRaises(ValueError):
+            plp.prepare(cfg(constants=dict(PROBED, gap_mode="queued")), 16, 8, 8)
+        with self.assertRaises(ValueError):  # the CPU clock model is gone: refuse, do not ignore
+            plp.prepare(cfg(clock="schedutil"), 16, 8, 8)
+        with self.assertRaises(KeyError):  # a slice without probe primitives
+            plp.prepare(cfg(constants=dict(PROBED, slices={**PROBED["slices"], 5: {}})), 16, 8, 8)
 
     def test_bounds_are_memory_limits(self):
         for gb, card in (((20, 10, 5, 5), "A100-40GB"), ((40, 20, 10, 10), "A100-80GB")):
@@ -261,6 +267,15 @@ class Milp(unittest.TestCase):
                 self.assertAlmostEqual(plp.evaluate(split, plp.prepare(c, b, mb, 8), c), obj,
                                        delta=1e-6 * obj)
 
+    def test_probe_sets_with_live_gap(self):
+        for model, gb, card, setname, b, mb in (("vicuna_7b", (20, 10, 5, 5), "A100-40GB", "mig5", 32, 8),
+                                                ("qwen_14b", (40, 20, 10, 10), "A100-80GB", "mig-s-1-gpu0", 16, 4)):
+            c = cfg(model, gb, card, constants=dict(hc.CONSTANTS[setname], gap_mode="live"))
+            split, obj = plp.optimize_placement(c, b, mb)
+            best, best_ms, _ = plp.brute_force(c, b, mb)
+            with self.subTest(model=model):
+                self.assertLess(abs(obj - best_ms) / best_ms, 1e-7)
+
     def test_head_only_last_rank(self):
         c = cfg("qwen_7b", min_last_rank_layers=0)
         split, obj = plp.optimize_placement(c, 8, 4)
@@ -269,41 +284,101 @@ class Milp(unittest.TestCase):
         self.assertEqual(sum(split), 28)
 
 
-class Validate(unittest.TestCase):
-    def test_csv_formats_and_model_names(self):
-        import validate
+class ComposedFromPrimitives(unittest.TestCase):
+    """Slices holding probe primitives: every GPU time is composed from them (layer_ops), and the
+    launches are counted from the same kernel lists."""
 
+    def test_terms_per_rank(self):
+        shape = ml.REFERENCE_SHAPES["vicuna_7b"]
+        steps = plp.prepare(cfg(constants=PROBED), 16, 8, 8)
+        launch_ms = PROBED["launch_us"] * 1e-3
+        for (_, t, _), seq, ctx in ((steps[0], 64, 64), (steps[1], None, 64 + (1 + 15 // 8) / 2 - 1)):
+            for rank, gb in enumerate((20, 10, 5, 5)):
+                p = PROBED["slices"][gb]
+                layer = plp.layer_ops.layer_us(plp.layer_ops.layer_ops_from_shape(shape, 8, ctx, seq), p)
+                extras = plp.layer_ops.extras_from_shape(shape, 8, ctx, seq)
+                roles = ["rotary"] + ["embed"] * (rank == 0) + (["clone"] if rank < 3 else ["head"])
+                fixed = [plp.layer_ops.layer_us(extras[role], p) for role in roles]
+                with self.subTest(prefill=seq, rank=rank):
+                    self.assertAlmostEqual(t[f"Cg{rank}"][0], layer[0] * 1e-3, places=12)
+                    self.assertAlmostEqual(t[f"Cg{rank}"][1], sum(f[0] for f in fixed) * 1e-3, places=12)
+                    self.assertEqual(round(t[f"Lc{rank}"][0] / launch_ms), 42 if seq else 40)
+                    calls = sum(f[2] for f in fixed) + 2 + 2 * (rank < 3)  # + timing events, send queue calls
+                    self.assertAlmostEqual(t[f"Lc{rank}"][1], calls * launch_ms, places=12)
+        decode, act = steps[1][1], 8 * 4096 * 2
+        p20, p10 = PROBED["slices"][20], PROBED["slices"][10]
+        self.assertAlmostEqual(decode["D0"][1], (p20["d2h_fixed_us"] + act / p20["d2h_rate"] * 1e6) * 1e-3)
+        recv_s = (act / PROBED["shm_to_pinned_bw"] + (p10["h2d_fixed_us"] + act / p10["h2d_rate"] * 1e6) * 1e-6
+                  + PROBED["launch_us"] * 1e-6 + PROBED["handshake_ack_us"] * 0.5e-6)
+        self.assertAlmostEqual(decode["RECV1"][1], recv_s * 1e3)
+
+    def test_loaded_slowdown_in_the_ilp_only(self):
+        """A slice's concurrency factors (probe v6) scale the ILP's composed GPU time per op kind;
+        layer_us composes alone unless asked (step 3)."""
+        conc = dict(factors=dict(gemm=1.10, attention=1.20, small=1.30))
+        loaded = dict(PROBED, slices={gb: dict(p, concurrency=conc) for gb, p in PROBED["slices"].items()})
+        shape, p = ml.REFERENCE_SHAPES["vicuna_7b"], PROBED["slices"][20]
+        ops = plp.layer_ops.layer_ops_from_shape(shape, 8, 64)
+        alone = plp.layer_ops.layer_us(ops, p)[1]
+        want = sum(us * {"gemm": 1.10, "kv_append": 1.10, "attention": 1.20}.get(kind, 1.30) for kind, us in alone.items())
+        self.assertAlmostEqual(plp.layer_ops.layer_us(ops, dict(p, concurrency=conc))[0], sum(alone.values()))
+        self.assertAlmostEqual(plp.layer_ops.layer_us(ops, dict(p, concurrency=conc), loaded=True)[0], want)
+        t_alone = plp.prepare(cfg(constants=PROBED), 16, 8, 8)[1][1]
+        t_loaded = plp.prepare(cfg(constants=loaded), 16, 8, 8)[1][1]
+        self.assertGreater(t_loaded["Cg0"][0], 1.09 * t_alone["Cg0"][0])
+        self.assertEqual(t_loaded["Lc0"], t_alone["Lc0"])  # launches are CPU work: unchanged
+
+    def test_missing_kv_head_count_names_it(self):
+        """A KV-head count the probe set has no kv_append fit for stops with a message naming it
+        (it used to end in a bare KeyError: 'kv_append_fixed_us')."""
+        p = fake_primitives(1.0)
+        op = [("kv_append", dict(mb=4, kv=16, L=100, d=128, bytes=4 * 4 * 16 * 101 * 128))]
+        with self.assertRaises(KeyError) as e:
+            plp.layer_ops.layer_us(op, p)
+        self.assertIn("16 KV heads", str(e.exception))
+        self.assertIn("[4, 8, 32, 40]", str(e.exception))
+        self.assertGreater(plp.layer_ops.layer_us([("kv_append", dict(op[0][1], kv=32))], p)[0], 0)
+        # measured points without a fitted rate are still used, not rejected
+        pts = [dict(mb=mb, L=L, us=3.0) for mb in (1, 8) for L in (64, 512)]
+        p_pts = dict(p, gemm_decode_points=[], kv_append_points=pts)
+        self.assertAlmostEqual(plp.layer_ops.layer_us(op, p_pts)[0], 3.0)
+
+    def test_gemms_are_weight_streaming(self):
+        """With every primitive but the decode GEMM free, a decode layer is its weights over the GEMM
+        rate: the same bytes as memory_limits counts."""
+        prims = {k: 0.0 if k.endswith("_fixed_us") else 1e30 for k in fake_primitives(1.0)}
+        prims["gemm_decode_rate"] = 6e11
+        for model in ("vicuna_7b", "qwen_7b"):
+            shape = ml.REFERENCE_SHAPES[model]
+            us = plp.layer_ops.layer_us(plp.layer_ops.layer_ops_from_shape(shape, 4, 300), prims)[0]
+            self.assertAlmostEqual(us * 1e-6, weight_bytes(shape) / 6e11, delta=1e-12)
+
+class ProbeConstants(unittest.TestCase):
+    """probe_constants.py: a box's probe folder -> probe_sets/<box>.json."""
+
+    def test_folder_to_probe_set(self):
+        """A box's probe folder -> a set with every fit and the first pass's points (time + shape),
+        written as JSON and read back with int keys, as hardware_constants.py loads it."""
+        import json
+        import probe_constants as pc
+        cpu = {k: dict(median=float(PROBED[k]), spread=0.01, windows=[float(PROBED[k])])
+               for k in pc.CPU_KEYS if k not in ("kernels_per_layer", "rotary_kernels")}
+        cpu.update(kernels_per_layer=40, rotary_kernels=9, host=dict(cpu="test", governor="performance"))
+        point = dict(units=33554432, us=59.4, method="kernel", residual=0.01, N=4096, K=4096, M=1, replays_us=[59.4])
+        mig = [dict(fake_primitives(scale), gb=gb, profile=f"{g}g.{gb}gb", gemm_decode_points=[point],
+                    repeat=fake_primitives(scale), validation={})
+               for gb, g, scale in ((20, 3, 1.0), (10, 2, 0.5), (5, 1, 0.25))]
         with tempfile.TemporaryDirectory() as d:
-            oracle = os.path.join(d, "vicuna_7B.csv")
-            with open(oracle, "w", newline="") as f:
-                w = csv.writer(f)
-                w.writerow(["20gb", "10gb", "5gb", "5gb", "batch_size", "microbatch_size",
-                            "num_microbatches", "peak_rank0_40gb_mb", "peak_rank1_20gb_mb",
-                            "peak_rank2_10gb_mb", "peak_rank3_10gb_mb", "total_latency_ms", "status"])
-                w.writerow([18, 12, 1, 1, 8, 4, 2, 0, 0, 0, 0, 1000.0, "ok"])
-                w.writerow([17, 12, 2, 1, 8, 4, 2, 0, 0, 0, 0, "", "OOM_rank3"])
-            rows, gb = validate.load_rows(oracle)
-            self.assertEqual(gb, [40, 20, 10, 10])  # the peak columns win over the split header
-            self.assertEqual([r["split"] for r in rows], [(18, 12, 1, 1)])
-            self.assertEqual(validate.model_from_path(oracle), "vicuna_7b")
-            job = os.path.join(d, "gpu2", "01_qwen_7b")
-            os.makedirs(job)
-            self.assertEqual(validate.model_from_path(os.path.join(job, "results.csv")), "qwen_7b")
-
-            bench = os.path.join(d, "mig_benchmark_results.csv")
-            with open(bench, "w", newline="") as f:
-                w = csv.writer(f)
-                w.writerow(["split", "batch_size", "microbatch_size", "peak_rank0_20gb_mb",
-                            "peak_rank1_10gb_mb", "total_latency_ms", "status"])
-                w.writerow(["[18, 12, 1, 1]", 8, 4, 0, 0, 900.0, "ok"])
-            rows, gb = validate.load_rows(bench)
-            self.assertEqual((gb, rows[0]["split"]), ([20, 10], (18, 12, 1, 1)))
-
-    def test_kendall_tau(self):
-        import validate
-
-        self.assertEqual(validate.kendall_tau([1, 2, 3], [10, 20, 30]), 1.0)
-        self.assertEqual(validate.kendall_tau([1, 2, 3], [30, 20, 10]), -1.0)
+            for name, obj in (("constants_cpu", cpu), ("constants_mig", mig)):
+                with open(f"{d}/{name}.json", "w") as f:
+                    json.dump(obj, f)
+            consts = pc.from_probes(d)
+            pc.save(consts, f"{d}/box.json")
+            back = pc.load(f"{d}/box.json")
+        trimmed = dict(units=33554432, us=59.4, N=4096, K=4096, M=1)  # raw extras dropped
+        self.assertEqual(consts["slices"][10], dict(fake_primitives(0.5), gemm_decode_points=[trimmed]))
+        self.assertEqual((consts["kernels_per_layer"], consts["launch_us"]), (40, PROBED["launch_us"]))
+        self.assertEqual(back, consts)  # the JSON round trip, keys and all
 
 
 if __name__ == "__main__":

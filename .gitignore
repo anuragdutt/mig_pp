@@ -4,3 +4,8 @@ __pycache__/
 *$py.class
 # run_parallel.sh output: per-job logs, CSVs, transport logs (GBs over a sweep)
 runs/
+
+# local working notes for Claude Code; not part of the repo
+CLAUDE.md
+# local planning notes, never tracked
+docs/archive/

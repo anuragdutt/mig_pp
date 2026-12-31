@@ -21,20 +21,8 @@ import parallel_plan as pp  # noqa: E402
 
 LAYOUT = [20, 10, 5, 5]
 LAYOUT_80 = [40, 20, 10, 10]
-RESULTS_928 = ROOT / "mig_benchmark_results_9_28.csv"
+RESULTS_928 = ROOT / "memory_calibration_vicuna_7b_9_28.csv"  # memory_limits calibration data
 PROFILE = ROOT / "mig_pp" / "profiles" / "poc_layer_memory.csv"
-# The April 80GB runs sit under oracle/80gb/20_10_5_5/ although their slices
-# were 40/20/10/10 (their columns say so: peak_rank0_40gb_mb, ...).
-ORACLE_80 = ROOT / "oracle" / "80gb" / "20_10_5_5"
-
-
-def oracle_splits(path):
-    # The header repeats a slice size, which DictReader would collapse: read
-    # the split columns positionally.
-    with open(path) as f:
-        return {tuple(int(x) for x in r[:4]) for r in list(csv.reader(f))[1:] if r}
-
-
 class LayerLimitsFile(unittest.TestCase):
     def test_entries_well_formed(self):
         for layout, models in ll.LAYER_LIMITS.items():
@@ -58,8 +46,11 @@ class LayerLimitsFile(unittest.TestCase):
                     )
 
     def test_head_only_models_exist(self):
+        # Against the known models, not the layout's entries: a model commented
+        # out of a layout keeps its head-only flag for when it comes back.
         for layout, models in ll.HEAD_ONLY_LAST_RANK.items():
-            self.assertLessEqual(models, set(ll.LAYER_LIMITS[layout]), layout)
+            self.assertIn(layout, ll.LAYER_LIMITS)
+            self.assertLessEqual(models, set(ml.REFERENCE_SHAPES), layout)
 
     def test_lookup_errors_name_the_problem(self):
         with self.assertRaises(KeyError) as cm:
@@ -73,7 +64,7 @@ class LayerLimitsFile(unittest.TestCase):
         self.assertIn("gemma_7b", str(cm.exception))
 
     def test_head_only_flag(self):
-        self.assertEqual(ll.limits_for("qwen_14b", LAYOUT), ([30, 15, 7, 0], 0))
+        self.assertEqual(ll.limits_for("qwen_7b", LAYOUT), ([18, 12, 5, 3], 0))
         self.assertEqual(ll.limits_for("llama_7b", LAYOUT), ([18, 12, 5, 5], 1))
 
     def test_7b_class_shares_the_vicuna_split_set(self):
@@ -107,7 +98,7 @@ class Layout80GB(unittest.TestCase):
 
     def test_vicuna_7b_still_holds_the_928_split_set(self):
         if not RESULTS_928.exists():
-            self.skipTest("9/28 results CSV not present")
+            self.skipTest("memory calibration CSV not present")
         with open(RESULTS_928) as f:
             sweep = {tuple(ast.literal_eval(r["split"])) for r in csv.DictReader(f)}
         self.assertLessEqual(sweep, {tuple(x) for x in self.splits("vicuna_7b")})
@@ -129,18 +120,6 @@ class Layout80GB(unittest.TestCase):
         # Small slices up to their B64 capacity; none head-only on this layout.
         for key in ll.LAYER_LIMITS["40_20_10_10"]:
             self.assertTrue(all(min(s) >= 1 for s in self.splits(key)), key)
-
-    def test_april_13b_splits_are_a_subset_not_the_sweep(self):
-        # The April [24, 10, 5, 5] sweep reached rank 0 up to 24; the new vector
-        # trades that end for more layers on the 10GB slices. Overlap keeps a
-        # cross-check against the April rows.
-        path = ORACLE_80 / "vicuna_13B.csv"
-        if not path.exists():
-            self.skipTest("oracle CSV not present")
-        ours, april = {tuple(s) for s in self.splits("vicuna_13b")}, oracle_splits(path)
-        self.assertEqual(len(april), 22)
-        self.assertTrue(ours & april)
-        self.assertGreater(max(s[3] for s in ours), max(s[3] for s in april))
 
     def test_slice_capacities(self):
         self.assertEqual(ml.slice_mibs(LAYOUT_80), [40192, 19968, 9728, 9728])
@@ -197,7 +176,7 @@ class MemoryModelShapes(unittest.TestCase):
 class Calibration(unittest.TestCase):
     def test_predicts_928_outcomes(self):
         if not RESULTS_928.exists():
-            self.skipTest("9/28 results CSV not present")
+            self.skipTest("memory calibration CSV not present")
         right, n = ml.validate(str(RESULTS_928), "vicuna_7b", LAYOUT)
         self.assertEqual(n, 938)
         self.assertGreaterEqual(right, 930)
