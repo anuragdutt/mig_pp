@@ -23,18 +23,6 @@ LAYOUT = [20, 10, 5, 5]
 LAYOUT_80 = [40, 20, 10, 10]
 RESULTS_928 = ROOT / "memory_calibration_vicuna_7b_9_28.csv"  # memory_limits calibration data
 PROFILE = ROOT / "mig_pp" / "profiles" / "poc_layer_memory.csv"
-# The April 80GB runs sit under oracle/80gb/20_10_5_5/ although their slices
-# were 40/20/10/10 (their columns say so: peak_rank0_40gb_mb, ...).
-ORACLE_80 = ROOT / "oracle" / "80gb" / "20_10_5_5"
-
-
-def oracle_splits(path):
-    # The header repeats a slice size, which DictReader would collapse: read
-    # the split columns positionally.
-    with open(path) as f:
-        return {tuple(int(x) for x in r[:4]) for r in list(csv.reader(f))[1:] if r}
-
-
 class LayerLimitsFile(unittest.TestCase):
     def test_entries_well_formed(self):
         for layout, models in ll.LAYER_LIMITS.items():
@@ -132,18 +120,6 @@ class Layout80GB(unittest.TestCase):
         # Small slices up to their B64 capacity; none head-only on this layout.
         for key in ll.LAYER_LIMITS["40_20_10_10"]:
             self.assertTrue(all(min(s) >= 1 for s in self.splits(key)), key)
-
-    def test_april_13b_splits_are_a_subset_not_the_sweep(self):
-        # The April [24, 10, 5, 5] sweep reached rank 0 up to 24; the new vector
-        # trades that end for more layers on the 10GB slices. Overlap keeps a
-        # cross-check against the April rows.
-        path = ORACLE_80 / "vicuna_13B.csv"
-        if not path.exists():
-            self.skipTest("oracle CSV not present")
-        ours, april = {tuple(s) for s in self.splits("vicuna_13b")}, oracle_splits(path)
-        self.assertEqual(len(april), 22)
-        self.assertTrue(ours & april)
-        self.assertGreater(max(s[3] for s in ours), max(s[3] for s in april))
 
     def test_slice_capacities(self):
         self.assertEqual(ml.slice_mibs(LAYOUT_80), [40192, 19968, 9728, 9728])

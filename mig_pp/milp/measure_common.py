@@ -17,7 +17,6 @@ import statistics
 import sys
 import time
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.autograd import DeviceType
@@ -30,34 +29,6 @@ DEVICE = "cuda"  # load_layers / stack_cache / harness_launch_us only (tests set
 
 # Architecture of the model being measured; load_model() sets them from config.json.
 HIDDEN, INTER, VOCAB, N_HEADS, N_KV_HEADS, HEAD_DIM = 4096, 11008, 32000, 32, 32, 128
-
-
-# ---------------------------------------------------------------------------
-# bytes per decoder layer (fp16)
-# ---------------------------------------------------------------------------
-def kv_dim():
-    return N_KV_HEADS * HEAD_DIM
-
-
-def act_bytes_per_token(ctx):
-    B = 2  # FP16
-    kvd = kv_dim()
-    q_out = N_HEADS * HEAD_DIM
-    qkv = (HIDDEN + q_out + 2 * kvd) * B  # read x, write Q,K,V
-    flash = (q_out + 2 * ctx * kvd + q_out) * B  # read Q + full-ctx K,V, write out
-    oproj = (q_out + HIDDEN) * B
-    gate = (HIDDEN + INTER) * B
-    up = (HIDDEN + INTER) * B
-    swiglu = (2 * INTER + INTER) * B
-    down = (INTER + HIDDEN) * B
-    misc = (6 * HIDDEN) * B
-    return qkv + flash + oproj + gate + up + swiglu + down + misc
-
-
-def weight_bytes_per_layer():
-    kvd = kv_dim()
-    q_out = N_HEADS * HEAD_DIM
-    return (HIDDEN * q_out + 2 * HIDDEN * kvd + q_out * HIDDEN + 3 * HIDDEN * INTER) * 2
 
 
 # ---------------------------------------------------------------------------
@@ -154,42 +125,6 @@ def wall_s(fn, reps=200, warmup=20):
     return (time.perf_counter() - t0) / reps
 
 
-def fit_line(xs, ys):
-    """Least squares y = a + b x: (a, b)."""
-    n = len(xs)
-    mx, my = sum(xs) / n, sum(ys) / n
-    b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sum((x - mx) ** 2 for x in xs)
-    return my - b * mx, b
-
-
-# ---------------------------------------------------------------------------
-# GPU probes
-# ---------------------------------------------------------------------------
-def gemm_bytes_per_s(M, reps=50):
-    """Weight streaming rate of one layer's decode GEMMs for M tokens: q,k,v,gate,up
-    stacked in one matrix, then o and down. Big kernels, so launches do not show."""
-    q, kv = N_HEADS * HEAD_DIM, kv_dim()
-    wa = torch.randn(q + 2 * kv + 2 * INTER, HIDDEN, dtype=torch.float16, device="cuda")
-    wo = torch.randn(HIDDEN, q, dtype=torch.float16, device="cuda")
-    wd = torch.randn(HIDDEN, INTER, dtype=torch.float16, device="cuda")
-    x = torch.randn(M, HIDDEN, dtype=torch.float16, device="cuda")
-    y = torch.randn(M, q, dtype=torch.float16, device="cuda")
-    z = torch.randn(M, INTER, dtype=torch.float16, device="cuda")
-
-    def fn():
-        F.linear(x, wa), F.linear(y, wo), F.linear(z, wd)
-
-    for _ in range(5):
-        fn()
-    start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-    start.record()
-    for _ in range(reps):
-        fn()
-    end.record()
-    torch.cuda.synchronize()
-    return weight_bytes_per_layer() / (start.elapsed_time(end) / reps * 1e-3)
-
-
 def layer_kernel_us(layer, rotary, mb, ctx, reps=5):
     """(kernels, median kernel time in us) of one decode layer call at ctx cached tokens."""
     h, emb, _ = decode_input(rotary, mb, ctx)
@@ -234,51 +169,6 @@ def layer_stack_dispatch_us(layer, rotary, mb, ctx, layers=16, stacks=10):
                     out.append(time.perf_counter() - t0)
         torch.cuda.synchronize()
     return statistics.median(out) * 1e6
-
-
-def prefill_layer_us(layer, rotary, mb, seq, reps=5):
-    """Kernel time of one prefill layer call: mb sequences of seq tokens, empty cache,
-    the benchmark's causal mask (1, 1, seq, seq)."""
-    from transformers import DynamicCache
-
-    x = torch.randn(mb, seq, HIDDEN, dtype=torch.float16, device="cuda")
-    pos = torch.arange(seq, device="cuda").unsqueeze(0)
-    mask = torch.triu(torch.full((1, 1, seq, seq), torch.finfo(torch.float16).min,
-                                 device="cuda"), diagonal=1).half()
-    with torch.no_grad():
-        emb = rotary(x, pos)
-        layer_forward(layer, x, emb, DynamicCache(), mask)  # warm this shape
-        runs = [kernels(lambda: layer_forward(layer, x, emb, DynamicCache(), mask))[1]
-                for _ in range(reps)]
-    return statistics.median(runs)
-
-
-def endpoint_us(layer, mb):
-    """Kernel time (us) of the non-layer pieces of one decode microbatch: embed gather
-    (rank 0), clone (sending ranks), and on the last rank norm, lm_head, argmax."""
-    table = torch.randn(VOCAB, HIDDEN, dtype=torch.float16, device="cuda")
-    ids = torch.randint(0, VOCAB, (mb, 1), device="cuda")
-    hid = torch.randn(mb, 1, HIDDEN, dtype=torch.float16, device="cuda")
-    head = torch.randn(VOCAB, HIDDEN, dtype=torch.float16, device="cuda")
-    tok = torch.zeros(mb, 1, dtype=torch.long, device="cuda")
-    norm = layer.input_layernorm  # same RMSNorm class as the final norm
-    out = {}
-    with torch.no_grad():
-        for name, fn in (
-            ("embed", lambda: F.embedding(ids, table)),
-            ("clone", lambda: hid.clone()),
-            ("norm", lambda: norm(hid)),
-            ("lm_head", lambda: F.linear(hid, head)),
-            ("argmax", lambda: tok.copy_(torch.argmax(F.linear(hid, head), dim=-1))),
-        ):
-            fn()
-            try:
-                out[name] = statistics.median(kernels(fn, name in ("clone", "argmax"))[1] for _ in range(5))
-            except RuntimeError as err:  # report it and keep going: nan in that column
-                print(f"  [endpoint {name}, mb {mb}] {err}", flush=True)
-                out[name] = float("nan")
-    out["argmax"] -= out["lm_head"]  # the argmax line also ran lm_head to get logits
-    return out
 
 
 def device_copies(nbytes):
@@ -365,54 +255,11 @@ def copies_for(nbytes):
     return max(1, min(64, -(-2 * L2_BYTES // max(int(nbytes), 1))))
 
 
-def graph_us(calls, target_ms=20.0, replays=5):
-    """(GPU time in us per call, method, every replay's time), steady state: the calls (closures, rotated) captured n
-    times in a CUDA graph and replayed back to back, so neither CPU launch gaps nor idle gaps are in
-    it; median of `replays` replays. method "graph", or "eager" if capture failed (a back-to-back
-    eager loop, launch gaps included: kept apart from graph points, never fitted with them)."""
-    side = torch.cuda.Stream()
-    side.wait_stream(torch.cuda.current_stream())
-    with torch.cuda.stream(side):  # warm-up off the default stream, as CUDA graph capture needs
-        for c in calls[:3]:
-            c()
-    torch.cuda.current_stream().wait_stream(side)
-    torch.cuda.synchronize()
-    e0, e1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-    e0.record()
-    calls[0]()
-    e1.record()
-    torch.cuda.synchronize()
-    n = int(min(400, max(5, target_ms * 1000 / max(e0.elapsed_time(e1) * 1000, 1.0))))
-    method = "graph"
-    try:
-        g = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(g):
-            for k in range(n):
-                calls[k % len(calls)]()
-        g.replay()
-        torch.cuda.synchronize()
-        run = g.replay
-    except Exception as err:  # report and keep going
-        print(f"    (no CUDA graph: {type(err).__name__}; timing an eager loop)", flush=True)
-        method = "eager"
-        def run():
-            for k in range(n):
-                calls[k % len(calls)]()
-    times = []
-    for _ in range(replays):
-        e0.record()
-        run()
-        e1.record()
-        torch.cuda.synchronize()
-        times.append(e0.elapsed_time(e1) * 1000 / n)
-    return statistics.median(times), method, times
-
-
 def eager_us(calls, target_ms=20.0):
     """(GPU kernel time in us per call, "kernel", [that time]): the calls (closures, rotated) launched
     eagerly one by one, the way the harness launches them, GPU warmed by the caller; kernel time
     from the profiler (launch gaps not in it), summed over each call's kernels (e.g. a GEMM and
-    its split-K reduce, flash attention and its split-KV combine). Probe v5 on; graph_us before."""
+    its split-K reduce, flash attention and its split-KV combine). Probe v5 on; CUDA graph replays before."""
     for cl in calls[:3]:  # warm this shape
         cl()
     torch.cuda.synchronize()
@@ -859,7 +706,7 @@ def harness_launch_us(c):
 def primitives(c, peak, gpcs):
     """Generic GPU primitives on the visible device (a whole GPU or one MIG slice), as functions
     of shape, no model, launched eagerly one by one as the harness does, kernel time from the
-    profiler (eager_us; probe v4 and before: CUDA graph replays, graph_us). Each sweep is fitted as
+    profiler (eager_us; probe v4 and before: CUDA graph replays). Each sweep is fitted as
     t = fixed + units / rate; attention and the KV append per head shape. peak = the device's peak
     HBM bytes/s; gpcs = its GPC count. Prints the tables; returns a dict."""
     f16 = dict(dtype=torch.float16, device="cuda")

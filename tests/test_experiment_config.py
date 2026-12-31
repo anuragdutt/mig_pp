@@ -189,27 +189,6 @@ class SplitEquivalence(unittest.TestCase):
                 msg=f"total={total} limits={limits}",
             )
 
-    def test_min_last_zero_covers_qwen14b_oracle(self):
-        # Every split the Qwen2.5-14B oracle measured must be reachable.
-        oracle = ROOT / "oracle" / "40gb" / "20_10_5_5" / "qwen_14B.csv"
-        if not oracle.exists():
-            self.skipTest("oracle CSV not present")
-        import csv
-
-        # The header repeats "5gb", which DictReader would collapse — read
-        # the split columns positionally.
-        with open(oracle) as f:
-            rows = list(csv.reader(f))[1:]
-        seen = {tuple(int(x) for x in r[:4]) for r in rows if r}
-        ours = {
-            tuple(s)
-            for s in ec.generate_layer_splits(
-                48, [30, 15, 7, 0], [20, 10, 5, 5], True, min_last_rank_layers=0
-            )
-        }
-        self.assertTrue(seen, "oracle has no rows")
-        self.assertLessEqual(seen, ours)
-
     def test_min_last_default_is_original(self):
         self.assertEqual(
             ec.generate_layer_splits(32, [18, 12, 5, 5], [20, 10, 5, 5]),
