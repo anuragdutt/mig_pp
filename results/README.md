@@ -33,7 +33,8 @@ Only frozen v1 and the GPipe ILP are kept here. The other ILP versions tested al
 control 1 / control 2 / v1.1 / v1.2, S1's v2), their pick generators, the split lists and run drivers of
 every measurement campaign, and the scorers that read the raw run exports are in the history:
 tag `paper-v1-frozen` (the code the paper's picks came from) and commit `1a2d0d3` (the last commit with
-all of them, after `oracle_v2/` was rebuilt). Their results are recorded in `mig_pp/milp/SCORING.md`.
+all of them, after `oracle_v2/` was rebuilt). Their full record is `mig_pp/milp/SCORING.md` at those commits;
+the tests, their pre-registrations and the headline tables are summarized in `docs/results.md`.
 
 To re-measure a campaign, take its split lists and run drivers from that commit: the default sweep in
 `parallel_config.py` / `layer_limits.py` is a template for new runs and does not cover every frozen pick.

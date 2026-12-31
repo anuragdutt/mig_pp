@@ -1214,7 +1214,7 @@ PRIMITIVE_CONFIG = dict(
     load_warm_s=5.0,  # seconds the loaders run before the loaded windows
     # probe v7
     gemm_bias_shapes=[(3584, 3584), (512, 3584)],  # GEMMs with a bias: Qwen2.5-7B's q and k / v projections
-    gap_mb=[1, 2, 4, 8, 16, 32],  # boundary_gap(): microbatch sizes (2, 4, 16 added for S2 v1.1; SCORING.md)
+    gap_mb=[1, 2, 4, 8, 16, 32],  # boundary_gap(): microbatch sizes (2, 4, 16 added for S2; docs/ilp.md)
     gap_ctx=320,  # boundary_gap(): cached tokens
     gap_layers=8,  # boundary_gap(): generic decode layers per stack
     gap_windows=5,  # boundary_gap(): windows per microbatch size (median kept)

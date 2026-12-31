@@ -1,7 +1,7 @@
 """results/: the paper's numbers come out of oracle_v2/ + results/picks/ unchanged.
 
-score.py's v1 regret distributions and acceptance numbers (mig_pp/milp/SCORING.md, the decision of
-2026-12-28 and the per-model results); freeze.py's picks reproduced by the ILPs (needs PuLP < 3,
+score.py's v1 regret distributions and acceptance numbers (docs/results.md: the headline tables and
+the per-test results); freeze.py's picks reproduced by the ILPs (needs PuLP < 3,
 ~1 min; skipped without it).
 
     .venv/bin/python -m unittest tests/test_results.py -v

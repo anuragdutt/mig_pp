@@ -1,5 +1,5 @@
 """The frozen ILP (v1): its pre-registered Mistral-7B picks and their predicted seconds must not change
-silently (SCORING.md, "Pre-registered: Mistral-7B", 2026-11-26: probe set mig5, live kernel-boundary
+silently (docs/results.md, Mistral-7B blind test, frozen 2026-11-26: probe set mig5, live kernel-boundary
 gap, exact search). Every other frozen pick is checked by results/freeze.py (tests/test_results.py).
 Needs PuLP < 3.
 

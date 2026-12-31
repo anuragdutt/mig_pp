@@ -7,7 +7,7 @@ fine; only the launch / staging probes touch it). Edit CONFIG in main(), then on
 
     CUDA_VISIBLE_DEVICES=MIG-<any slice uuid> taskset -c 64-127,192-255 python3 mig_pp/milp/measure_constants_cpu.py
 
-Prints a dict to paste into hardware_constants.py and writes CONFIG["json"]. ~5 min.
+Prints a dict and writes CONFIG["json"]; probe_constants.py turns the exported folder into a probe set. ~5 min.
 """
 
 import os
